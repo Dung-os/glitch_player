@@ -1,0 +1,57 @@
+name: glitch_player
+description: "A new Flutter project."
+publish_to: 'none'
+
+version: 1.0.0+1
+
+environment:
+  sdk: '>=3.0.0 <4.0.0'
+
+dependencies:
+  flutter:
+    sdk: flutter
+  cupertino_icons: ^1.0.8
+  google_fonts: ^6.2.1
+  just_audio: ^0.9.42
+  audio_service: ^0.18.15
+  on_audio_query: ^2.9.0
+  permission_handler: ^11.3.1
+  sqflite: ^2.4.0
+  path: ^1.9.0
+  path_provider: ^2.1.4
+  http: ^1.2.2
+  intl: ^0.19.0
+  flutter_lyric: ^4.1.0
+  yandex_music: ^1.2.2 # <--- ИСПРАВЛЕНО
+  webview_flutter: ^4.8.0
+  flutter_secure_storage: ^9.2.2
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^4.0.0
+  flutter_native_splash: ^2.4.0
+  flutter_launcher_icons: ^0.13.1
+
+flutter:
+  uses-material-design: true
+  assets:
+    - assets/icon/
+
+flutter_launcher_icons:
+  android: "launcher_icon"
+  ios: false
+  image_path: "assets/icon/app_icon.png"
+  adaptive_icon_background: "#0A0A0A"
+  adaptive_icon_foreground: "assets/icon/app_icon.png"
+  min_sdk_android: 24
+
+flutter_native_splash:
+  color: "#0A0A0A"
+  android: true
+  ios: false
+  fullscreen: true
+  
+  android_12:
+    color: "#0A0A0A"
+  

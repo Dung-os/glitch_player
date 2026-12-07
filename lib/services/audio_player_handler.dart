@@ -2,13 +2,12 @@ import 'dart:async';
 
 import 'package:audio_service/audio_service.dart';
 import 'package:flutter/foundation.dart';
-import 'package:just_audio/just_audio.dart' show PlayerState;
 
 import '../models/song_model.dart';
 import 'custom_audio_handler.dart';
 import 'db_helper.dart';
 
-export 'custom_audio_handler.dart' show AudioRepeatMode;
+export 'custom_audio_handler.dart' show AudioEngineState, AudioRepeatMode;
 
 /// UI-facing facade over [CustomAudioHandler].
 ///
@@ -56,13 +55,14 @@ class AudioPlayerHandler extends ChangeNotifier {
   bool get isShuffleEnabled => _handler.isShuffleEnabled;
   AudioRepeatMode get repeatMode => _handler.repeatMode;
   bool get isRepeatEnabled => _handler.isRepeatEnabled;
+  double get volume => _handler.volume;
 
   bool get isAdvancing => _handler.playing;
   Stream<void> get timelineChanges => _timelineController.stream;
 
   Stream<Duration> get positionStream => _handler.positionStream;
   Stream<Duration?> get durationStream => _handler.durationStream;
-  Stream<PlayerState> get playerStateStream => _handler.playerStateStream;
+  Stream<AudioEngineState> get playerStateStream => _handler.playerStateStream;
 
   // --- Forwarded commands ---
 
@@ -82,9 +82,11 @@ class AudioPlayerHandler extends ChangeNotifier {
 
   Future<void> seek(Duration position) => _handler.seek(position);
 
-  void toggleShuffleMode() => _handler.toggleShuffleMode();
+  void toggleShuffleMode() => unawaited(_handler.toggleShuffleMode());
 
-  void cycleRepeatMode() => _handler.cycleRepeatMode();
+  void cycleRepeatMode() => unawaited(_handler.cycleRepeatMode());
+
+  Future<void> setVolume(double volume) => _handler.setVolume(volume);
 
   // --- Play analytics ---
 

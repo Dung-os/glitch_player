@@ -1,80 +1,35 @@
 import 'package:flutter/material.dart';
-import 'package:flutter_lyric/flutter_lyric.dart';
 
+import '../models/lyrics_document.dart';
 import '../theme/app_theme.dart';
+import 'karaoke_lyrics.dart';
 
 enum LyricsDisplayState { scanning, ready, notFound }
 
-/// Semi-transparent lyric terminal powered by flutter_lyric.
-class LyricsPanel extends StatefulWidget {
+/// Semi-transparent lyric terminal with per-character karaoke highlight.
+///
+/// Plain LRC has a single timestamp per line, so the sweep across the line is
+/// produced by [KaraokeLyrics] from the playback position instead of relying on
+/// enriched (QRC/YRC) formats.
+class LyricsPanel extends StatelessWidget {
   const LyricsPanel({
     super.key,
-    required this.controller,
+    required this.document,
+    required this.positionStream,
+    required this.initialPosition,
+    required this.isPlaying,
     required this.status,
     required this.onSeek,
+    this.duration,
   });
 
-  final LyricController controller;
+  final LyricsDocument document;
+  final Stream<Duration> positionStream;
+  final Duration initialPosition;
+  final bool isPlaying;
   final LyricsDisplayState status;
   final ValueChanged<Duration> onSeek;
-
-  @override
-  State<LyricsPanel> createState() => _LyricsPanelState();
-}
-
-class _LyricsPanelState extends State<LyricsPanel> {
-  LyricPreset _preset(BuildContext context) {
-    final NeonColors colors = context.neonColors;
-    return LyricPresets.aurora.copyWith(
-      countdown: const LyricCountdown.none(),
-      displayMode: LyricDisplayMode.scrollable,
-      textStyle: AppType.pixel(
-        size: 16,
-        height: 1.15,
-        letterSpacing: 0.6,
-        color: colors.textSecondary,
-      ),
-      activeTextStyle: AppType.pixel(
-        size: 23,
-        height: 1.05,
-        letterSpacing: 0.8,
-        color: colors.accentCyan,
-        shadows: <Shadow>[
-          Shadow(
-            color: colors.accentCyan.withValues(alpha: 0.75),
-            blurRadius: 12,
-          ),
-          Shadow(
-            color: colors.accentCyan.withValues(alpha: 0.35),
-            blurRadius: 24,
-          ),
-        ],
-      ),
-      padding: const EdgeInsets.symmetric(horizontal: 14),
-      lineSpacing: 10,
-      textAlign: TextAlign.center,
-      contentAlignment: LyricContentAlignment.center,
-      activeAnchor: const LyricAnchor.fraction(
-        0.5,
-        target: LyricAnchorTarget.mainText,
-      ),
-      selectionAnchor: const LyricAnchor.fraction(
-        0.5,
-        target: LyricAnchorTarget.mainText,
-      ),
-      highlight: LyricHighlight.solid(colors.accentCyan),
-      edgeFade: const LyricEdgeFade.pixels(top: 10, bottom: 12),
-      scrollAnimation: const LyricScrollAnimation.fixed(
-        duration: Duration(milliseconds: 460),
-        curve: Curves.easeOutCubic,
-      ),
-      // Keep neighbouring rows readable; heavy distance blur made them vanish
-      // against the panel.
-      distanceBlur: const LyricDistanceBlur(maxSigma: 1.2, whenBrowsing: false),
-      lineTransition: LyricLineTransitions.fade,
-      interactive: true,
-    );
-  }
+  final Duration? duration;
 
   @override
   Widget build(BuildContext context) {
@@ -115,7 +70,7 @@ class _LyricsPanelState extends State<LyricsPanel> {
                       Container(
                         width: 4,
                         height: 4,
-                        color: widget.status == LyricsDisplayState.ready
+                        color: status == LyricsDisplayState.ready
                             ? colors.accentCyan
                             : colors.accentPink.withValues(alpha: 0.55),
                       ),
@@ -133,7 +88,7 @@ class _LyricsPanelState extends State<LyricsPanel> {
                         _statusLabel,
                         style: AppType.mono(
                           size: 7,
-                          color: widget.status == LyricsDisplayState.scanning
+                          color: status == LyricsDisplayState.scanning
                               ? colors.accentPink.withValues(alpha: 0.8)
                               : colors.textSecondary,
                           letterSpacing: 1.1,
@@ -151,7 +106,7 @@ class _LyricsPanelState extends State<LyricsPanel> {
                     ],
                   ),
                   const SizedBox(height: 3),
-                  Expanded(child: _buildBody(context)),
+                  Expanded(child: _buildBody(context, colors)),
                 ],
               ),
             ),
@@ -162,28 +117,38 @@ class _LyricsPanelState extends State<LyricsPanel> {
   }
 
   String get _statusLabel {
-    return switch (widget.status) {
+    return switch (status) {
       LyricsDisplayState.scanning => 'SEARCHING',
       LyricsDisplayState.ready => 'SYNC_ON',
       LyricsDisplayState.notFound => 'NO_DATA',
     };
   }
 
-  Widget _buildBody(BuildContext context) {
-    return switch (widget.status) {
-      LyricsDisplayState.scanning => _buildScanning(context),
-      LyricsDisplayState.ready => LyricView(
-        controller: widget.controller,
-        preset: _preset(context),
-        onLineTap: (LyricLineDetails details) =>
-            widget.onSeek(details.seekPosition),
+  Widget _buildBody(BuildContext context, NeonColors colors) {
+    if (status != LyricsDisplayState.ready || document.isEmpty) {
+      return status == LyricsDisplayState.scanning
+          ? _buildScanning(colors)
+          : _buildNotFound(colors);
+    }
+
+    return KaraokeLyrics(
+      document: document,
+      positionStream: positionStream,
+      initialPosition: initialPosition,
+      isPlaying: isPlaying,
+      duration: duration,
+      visibleLines: 5,
+      onLineTap: onSeek,
+      textStyle: AppType.pixel(
+        size: 19,
+        height: 1.1,
+        letterSpacing: 0.7,
       ),
-      LyricsDisplayState.notFound => _buildNotFound(context),
-    };
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+    );
   }
 
-  Widget _buildScanning(BuildContext context) {
-    final NeonColors colors = context.neonColors;
+  Widget _buildScanning(NeonColors colors) {
     return Center(
       child: Column(
         mainAxisSize: MainAxisSize.min,
@@ -203,8 +168,7 @@ class _LyricsPanelState extends State<LyricsPanel> {
     );
   }
 
-  Widget _buildNotFound(BuildContext context) {
-    final NeonColors colors = context.neonColors;
+  Widget _buildNotFound(NeonColors colors) {
     return Center(
       child: Column(
         mainAxisSize: MainAxisSize.min,

@@ -1,15 +1,38 @@
+import 'dart:io';
+
 import 'package:path/path.dart' as p;
+import 'package:path_provider/path_provider.dart';
 import 'package:sqflite/sqflite.dart';
+import 'package:sqflite_common_ffi/sqflite_ffi.dart' as ffi;
 
 import '../models/playlist_model.dart';
 import '../models/song_model.dart';
 
+/// Sqflite needs a different backend off Android/iOS: the plugin ships a native
+/// SQLite wrapper for the mobile platforms only, while desktop builds talk to
+/// the bundled `sqlite3` library through `sqflite_common_ffi`.
 class DbHelper {
   DbHelper._();
   static final DbHelper instance = DbHelper._();
 
   static const String _databaseName = 'glitch_player.db';
-  static const int _databaseVersion = 2;
+  static const int _databaseVersion = 3;
+
+  /// True on Windows/Linux/macOS, where the sqflite plugin has no native side.
+  static bool get isDesktopPlatform =>
+      !Platform.isAndroid && !Platform.isIOS;
+
+  static bool _backendReady = false;
+
+  /// Installs the FFI database factory on desktop. Safe to call repeatedly and
+  /// a no-op on Android/iOS, where the sqflite plugin provides the factory.
+  static void ensureBackend() {
+    if (_backendReady) return;
+    _backendReady = true;
+    if (!isDesktopPlatform) return;
+    ffi.sqfliteFfiInit();
+    databaseFactory = ffi.databaseFactoryFfi;
+  }
 
   Database? _database;
   Future<Database>? _opening;
@@ -31,7 +54,9 @@ class DbHelper {
   }
 
   Future<Database> _openDatabase() async {
-    final String path = p.join(await getDatabasesPath(), _databaseName);
+    ensureBackend();
+
+    final String path = await _resolveDatabasePath();
 
     return openDatabase(
       path,
@@ -52,8 +77,43 @@ class DbHelper {
             )
           ''');
         }
+        if (oldVersion < 3) {
+          await db.execute('''
+            CREATE TABLE favorites (
+              id INTEGER PRIMARY KEY AUTOINCREMENT,
+              song_id INTEGER,
+              title TEXT,
+              artist TEXT,
+              album TEXT,
+              data_path TEXT,
+              duration_ms INTEGER,
+              added_at TEXT NOT NULL
+            )
+          ''');
+          await db.execute('''
+            CREATE UNIQUE INDEX idx_favorites_unique
+            ON favorites(song_id, data_path)
+          ''');
+        }
+        // Indexes are idempotent, so they are (re)created on every upgrade path
+        // to repair databases created by older builds.
+        await _createIndexes(db);
       },
     );
+  }
+
+  /// Android/iOS keep using the plugin's sandboxed database directory so the
+  /// already installed app keeps its analytics and playlists. Desktop has no
+  /// such directory, so the file lives next to the app's support data.
+  Future<String> _resolveDatabasePath() async {
+    if (!isDesktopPlatform) {
+      return p.join(await getDatabasesPath(), _databaseName);
+    }
+    final Directory support = await getApplicationSupportDirectory();
+    if (!await support.exists()) {
+      await support.create(recursive: true);
+    }
+    return p.join(support.path, _databaseName);
   }
 
   Future<void> _createTables(Database db) async {
@@ -90,6 +150,44 @@ class DbHelper {
         duration_ms INTEGER,
         played_at TEXT NOT NULL
       )
+    ''');
+
+    await db.execute('''
+      CREATE TABLE favorites (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        song_id INTEGER,
+        title TEXT,
+        artist TEXT,
+        album TEXT,
+        data_path TEXT,
+        duration_ms INTEGER,
+        added_at TEXT NOT NULL
+      )
+    ''');
+
+    await db.execute('''
+      CREATE UNIQUE INDEX idx_favorites_unique
+      ON favorites(song_id, data_path)
+    ''');
+
+    await _createIndexes(db);
+  }
+
+  /// Query-support indexes. `play_history` is read with `played_at >= ?` by the
+  /// analytics screen, and `playlist_songs` is always filtered by playlist, so
+  /// both access paths get an index.
+  Future<void> _createIndexes(Database db) async {
+    await db.execute('''
+      CREATE INDEX IF NOT EXISTS idx_play_history_played_at
+      ON play_history(played_at)
+    ''');
+    await db.execute('''
+      CREATE INDEX IF NOT EXISTS idx_play_history_song
+      ON play_history(song_id)
+    ''');
+    await db.execute('''
+      CREATE INDEX IF NOT EXISTS idx_playlist_songs_playlist
+      ON playlist_songs(playlist_id)
     ''');
   }
 
@@ -222,6 +320,110 @@ class DbHelper {
   Future<void> updateTrackDataPath(int entryId, String dataPath) async {
     final Database db = await database;
     await db.update('playlist_songs', {'data_path': dataPath}, where: 'id = ?', whereArgs: [entryId]);
+  }
+
+  // --- МЕТОДЫ ИЗБРАННОГО ---
+
+  /// In-memory key matching [getFavoriteKeys]; `Song.id` alone is not enough on
+  /// desktop, where two libraries can produce colliding 31-bit path hashes.
+  static String favoriteKey(Song song) => '${song.id}|${song.path}';
+
+  /// Keys of every favourite, so the list screen can paint hearts without one
+  /// query per row.
+  Future<Set<String>> getFavoriteKeys() async {
+    final Database db = await database;
+    final List<Map<String, Object?>> rows =
+        await db.query('favorites', columns: const <String>['song_id', 'data_path']);
+    return rows
+        .map((Map<String, Object?> row) =>
+            '${(row['song_id'] as num?)?.toInt() ?? 0}|${row['data_path'] as String? ?? ''}')
+        .toSet();
+  }
+
+  Future<List<Song>> getFavorites() async {
+    final Database db = await database;
+    final List<Map<String, Object?>> rows = await db.query(
+      'favorites',
+      orderBy: 'added_at DESC, id DESC',
+    );
+    return rows.map((Map<String, Object?> row) {
+      final Object? duration = row['duration_ms'];
+      return Song(
+        id: (row['song_id'] as num?)?.toInt() ?? 0,
+        title: (row['title'] as String? ?? 'UNTITLED').trim(),
+        artist: (row['artist'] as String? ?? 'UNKNOWN ARTIST').trim(),
+        album: (row['album'] as String? ?? 'UNKNOWN ALBUM').trim(),
+        duration: Duration(milliseconds: duration is num ? duration.toInt() : 0),
+        path: (row['data_path'] as String? ?? '').trim(),
+      );
+    }).toList(growable: false);
+  }
+
+  Future<bool> isFavorite(Song song) async {
+    final Database db = await database;
+    final List<Map<String, Object?>> rows = await db.query(
+      'favorites',
+      columns: const <String>['id'],
+      where: 'song_id = ? AND data_path = ?',
+      whereArgs: <Object?>[song.id, song.path],
+      limit: 1,
+    );
+    return rows.isNotEmpty;
+  }
+
+  /// Adds or removes [song] and returns the new state (`true` = favourite now).
+  Future<bool> toggleFavorite(Song song) async {
+    final bool current = await isFavorite(song);
+    if (current) {
+      await removeFavorite(song);
+      return false;
+    }
+    await addFavorite(song);
+    return true;
+  }
+
+  Future<void> addFavorite(Song song) async {
+    final Database db = await database;
+    await db.insert(
+      'favorites',
+      <String, Object?>{
+        'song_id': song.id,
+        'title': song.title,
+        'artist': song.artist,
+        'album': song.album,
+        'data_path': song.path,
+        'duration_ms': song.duration.inMilliseconds,
+        'added_at': DateTime.now().toIso8601String(),
+      },
+      conflictAlgorithm: ConflictAlgorithm.replace,
+    );
+  }
+
+  Future<void> removeFavorite(Song song) async {
+    final Database db = await database;
+    await db.delete(
+      'favorites',
+      where: 'song_id = ? AND data_path = ?',
+      whereArgs: <Object?>[song.id, song.path],
+    );
+  }
+
+  /// Row counts for the "about" block in settings.
+  Future<Map<String, int>> getStorageStats() async {
+    final Database db = await database;
+    Future<int> count(String table) async {
+      final List<Map<String, Object?>> rows =
+          await db.rawQuery('SELECT COUNT(*) AS c FROM $table');
+      final Object? value = rows.isEmpty ? null : rows.first['c'];
+      return value is num ? value.toInt() : 0;
+    }
+
+    return <String, int>{
+      'plays': await count('play_history'),
+      'favorites': await count('favorites'),
+      'playlists': await count('playlists'),
+      'playlistTracks': await count('playlist_songs'),
+    };
   }
 
   Future<void> close() async {

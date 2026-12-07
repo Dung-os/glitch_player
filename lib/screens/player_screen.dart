@@ -3,12 +3,13 @@ import 'dart:typed_data';
 import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
-import 'package:flutter_lyric/flutter_lyric.dart';
 
+import '../models/lyrics_document.dart';
 import '../models/song_model.dart';
 import '../services/artwork_service.dart';
 import '../services/audio_player_handler.dart';
 import '../services/lyrics_service.dart';
+import '../services/overlay_service.dart';
 import '../theme/app_theme.dart';
 import '../widgets/ascii_drift.dart';
 import '../widgets/atmosphere.dart';
@@ -34,19 +35,19 @@ class _PlayerScreenState extends State<PlayerScreen> {
   bool _artworkLoading = false;
   int _artworkRequest = 0;
 
-  late final LyricController _lyricsController;
+  LyricsDocument _lyricsDocument = LyricsDocument.empty;
   LyricsDisplayState _lyricsStatus = LyricsDisplayState.scanning;
   int? _lyricsSongId;
   int _lyricsRequest = 0;
   bool _isLyricsVisible = false;
+  bool _overlayVisible = false;
 
   @override
   void initState() {
     super.initState();
     widget.player.addListener(_onPlayerChanged);
-    _lyricsController = LyricController(
-      progressSource: _HandlerLyricProgressSource(widget.player),
-    );
+    OverlayController.instance.status.addListener(_onOverlayStatusChanged);
+    _overlayVisible = OverlayController.instance.isVisible;
     _syncArtwork();
     _syncLyrics();
   }
@@ -55,8 +56,15 @@ class _PlayerScreenState extends State<PlayerScreen> {
   void dispose() {
     _lyricsRequest++;
     widget.player.removeListener(_onPlayerChanged);
-    _lyricsController.dispose();
+    OverlayController.instance.status.removeListener(_onOverlayStatusChanged);
     super.dispose();
+  }
+
+  void _onOverlayStatusChanged() {
+    if (!mounted) return;
+    final bool visible = OverlayController.instance.isVisible;
+    if (visible == _overlayVisible) return;
+    setState(() => _overlayVisible = visible);
   }
 
   void _onPlayerChanged() {
@@ -97,7 +105,7 @@ class _PlayerScreenState extends State<PlayerScreen> {
 
     _lyricsSongId = song?.id;
     final int request = ++_lyricsRequest;
-    _lyricsController.clear();
+    _lyricsDocument = LyricsDocument.empty;
 
     if (song == null) {
       _lyricsStatus = LyricsDisplayState.notFound;
@@ -121,29 +129,50 @@ class _PlayerScreenState extends State<PlayerScreen> {
       return;
     }
 
-    try {
-      _lyricsController.load(syncedLyrics);
-    } catch (_) {
-      _lyricsController.clear();
-      if (!mounted || request != _lyricsRequest) return;
-      setState(() => _lyricsStatus = LyricsDisplayState.notFound);
-      return;
-    }
+    // Plain LRC: one timestamp per line. The per-character sweep is produced by
+    // the karaoke widget from the playback position.
+    final LyricsDocument? document = LyricsDocument.parse(
+      syncedLyrics,
+      trackDuration: song.duration,
+    );
 
-    final bool hasLines =
-        _lyricsController.document?.lines.any(
-          (LyricLine line) => line.text.trim().isNotEmpty,
-        ) ??
-        false;
     if (!mounted || request != _lyricsRequest) return;
 
-    if (!hasLines) {
-      _lyricsController.clear();
+    if (document == null || document.isEmpty) {
       setState(() => _lyricsStatus = LyricsDisplayState.notFound);
       return;
     }
 
-    setState(() => _lyricsStatus = LyricsDisplayState.ready);
+    setState(() {
+      _lyricsDocument = document;
+      _lyricsStatus = LyricsDisplayState.ready;
+    });
+  }
+
+  Future<void> _toggleOverlay() async {
+    final bool shown = await OverlayController.instance.toggle();
+    if (!mounted || shown) return;
+    final OverlayStatus status = OverlayController.instance.status.value;
+    _showNotice(
+      status == OverlayStatus.unsupported
+          ? 'Оверлей доступен только на Android'
+          : OverlayService.hyperOsPermissionHint,
+    );
+  }
+
+  void _showNotice(String message) {
+    final ScaffoldMessengerState messenger = ScaffoldMessenger.of(context);
+    messenger.hideCurrentSnackBar();
+    messenger.showSnackBar(
+      SnackBar(
+        backgroundColor: context.neonColors.onAccent,
+        duration: const Duration(seconds: 6),
+        content: Text(
+          message,
+          style: AppType.mono(size: 9, color: context.neonColors.accentCyan),
+        ),
+      ),
+    );
   }
 
   @override
@@ -314,7 +343,11 @@ class _PlayerScreenState extends State<PlayerScreen> {
                         width: double.infinity,
                         height: lyricsHeight,
                         child: LyricsPanel(
-                          controller: _lyricsController,
+                          document: _lyricsDocument,
+                          positionStream: player.positionStream,
+                          initialPosition: player.position,
+                          isPlaying: player.isPlaying,
+                          duration: player.duration,
                           status: _lyricsStatus,
                           onSeek: (Duration position) =>
                               unawaited(player.seek(position)),
@@ -393,6 +426,8 @@ class _PlayerScreenState extends State<PlayerScreen> {
                       compact: compact,
                       isLyricsVisible: _isLyricsVisible,
                       onToggleLyrics: _toggleLyrics,
+                      isOverlayVisible: _overlayVisible,
+                      onToggleOverlay: _toggleOverlay,
                     ),
                   ],
                 );
@@ -641,12 +676,16 @@ class _Controls extends StatelessWidget {
     required this.compact,
     required this.isLyricsVisible,
     required this.onToggleLyrics,
+    required this.isOverlayVisible,
+    required this.onToggleOverlay,
   });
 
   final AudioPlayerHandler player;
   final bool compact;
   final bool isLyricsVisible;
   final VoidCallback onToggleLyrics;
+  final bool isOverlayVisible;
+  final VoidCallback onToggleOverlay;
 
   @override
   Widget build(BuildContext context) {
@@ -704,6 +743,21 @@ class _Controls extends StatelessWidget {
               active: isLyricsVisible,
               onPressed: onToggleLyrics,
             ),
+            // The floating island only exists on Android; HyperOS may still
+            // refuse it, in which case the button reports the required settings.
+            if (OverlayService.isSupported) ...<Widget>[
+              SizedBox(width: modeGap),
+              TerminalIconButton(
+                icon: isOverlayVisible
+                    ? Icons.picture_in_picture_alt
+                    : Icons.picture_in_picture_alt_outlined,
+                tooltip: isOverlayVisible ? 'Hide overlay' : 'Show overlay',
+                size: secondarySize,
+                iconSize: secondaryIconSize,
+                active: isOverlayVisible,
+                onPressed: onToggleOverlay,
+              ),
+            ],
           ],
         ),
         SizedBox(height: compact ? 8 : 10),
@@ -742,23 +796,6 @@ class _Controls extends StatelessWidget {
       ],
     );
   }
-}
-
-/// Adapts our player handler to the clock contract expected by LyricController.
-/// The controller owns the subscription; the source only reads the clock.
-class _HandlerLyricProgressSource implements LyricProgressSource {
-  const _HandlerLyricProgressSource(this.player);
-
-  final AudioPlayerHandler player;
-
-  @override
-  Duration get position => player.position;
-
-  @override
-  bool get isAdvancing => player.isAdvancing;
-
-  @override
-  Stream<void> get changes => player.timelineChanges;
 }
 
 class _EmptyPlayer extends StatelessWidget {

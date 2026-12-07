@@ -1,22 +1,32 @@
 import 'dart:async';
+import 'dart:io';
+
 import 'package:audio_service/audio_service.dart';
+import 'package:file_selector/file_selector.dart';
+import 'package:flutter/foundation.dart' show debugPrint, kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:on_audio_query/on_audio_query.dart';
 import 'package:permission_handler/permission_handler.dart';
 
 import '../models/song_model.dart';
+import '../services/app_settings.dart';
 import '../services/audio_player_handler.dart';
+import '../services/db_helper.dart';
+import '../services/desktop_library_service.dart';
+import '../services/library_cache_service.dart';
 import '../theme/app_theme.dart';
+import '../theme/theme_controller.dart';
 import '../widgets/atmosphere.dart';
 import '../widgets/mini_player.dart';
 import '../widgets/terminal_button.dart';
 import 'analytics_screen.dart';
 import 'player_screen.dart';
 import 'playlists_screen.dart';
+import 'settings_screen.dart';
 
 class HomeScreen extends StatefulWidget {
   final AudioPlayerHandler player;
-  final dynamic themeController;
+  final ThemeController themeController;
 
   const HomeScreen({
     super.key,
@@ -32,9 +42,9 @@ class _HomeScreenState extends State<HomeScreen> {
   final OnAudioQuery _audioQuery = OnAudioQuery();
   StreamSubscription<bool>? _notificationClickSub;
 
-  List<Song> _songs = [];
-  List<AlbumModel> _albums = [];
-  List<ArtistModel> _artists = [];
+  List<Song> _songs = <Song>[];
+  List<_AlbumEntry> _albums = <_AlbumEntry>[];
+  List<_ArtistEntry> _artists = <_ArtistEntry>[];
 
   int _currentTab = 0;
   String? _filterAlbum;
@@ -43,14 +53,41 @@ class _HomeScreenState extends State<HomeScreen> {
   bool _isLoading = true;
   bool _hasPermission = false;
 
+  /// Keys from [DbHelper.getFavoriteKeys] (`id|path`), so every row can draw a
+  /// filled or hollow heart without one query per item.
+  Set<String> _favoriteKeys = <String>{};
+
+  /// Rows of the FAVORITES tab (stored independently of the current library).
+  List<Song> _favoriteSongs = <Song>[];
+
+  /// Root folder of the desktop library (`null` until one is picked/found).
+  String? _libraryPath;
+
+  /// The Android media store is the only library source that needs
+  /// `on_audio_query` and runtime permissions; everything else is a folder scan.
+  static bool get _usesSystemMediaStore => !kIsWeb && Platform.isAndroid;
+
+  /// Cache scope of the current library source, used to store the last snapshot.
+  String get _cacheScope => _usesSystemMediaStore
+      ? LibraryCacheService.androidScope
+      : LibraryCacheService.desktopScope(_libraryPath ?? '');
+
   @override
   void initState() {
     super.initState();
-    _notificationClickSub = AudioService.notificationClicked.listen((clicked) {
-      if (clicked && widget.player.hasTrack) {
-        _openPlayerScreen();
+    if (_usesSystemMediaStore) {
+      try {
+        _notificationClickSub = AudioService.notificationClicked.listen((
+          bool clicked,
+        ) {
+          if (clicked && widget.player.hasTrack) {
+            _openPlayerScreen();
+          }
+        });
+      } catch (_) {
+        // No media session on this platform: nothing to listen to.
       }
-    });
+    }
     _init();
   }
 
@@ -66,10 +103,62 @@ class _HomeScreenState extends State<HomeScreen> {
     );
   }
 
+  void _openSettings() {
+    Navigator.of(context).push(
+      MaterialPageRoute(
+        builder: (_) => SettingsScreen(themeController: widget.themeController),
+      ),
+    );
+  }
+
   Future<void> _init() async {
+    await _refreshFavorites();
+
+    if (!_usesSystemMediaStore) {
+      await _loadDesktopLibrary();
+      return;
+    }
+
+    await _loadCachedLibrary();
     await _requestPermissions();
     if (_hasPermission) {
       await _loadData();
+    }
+  }
+
+  /// Paints the previous snapshot immediately so the list is never empty while
+  /// the (slower) real scan is running.
+  Future<void> _loadCachedLibrary() async {
+    final LibraryCache cache = await LibraryCacheService.read(_cacheScope);
+    if (!mounted || cache.songs.isEmpty || _songs.isNotEmpty) return;
+    setState(() {
+      _songs = cache.songs;
+      _albums = _groupAlbums(cache.songs);
+      _artists = _groupArtists(cache.songs);
+      _hasPermission = true;
+    });
+  }
+
+  Future<void> _refreshFavorites() async {
+    try {
+      final Set<String> keys = await DbHelper.instance.getFavoriteKeys();
+      final List<Song> songs = await DbHelper.instance.getFavorites();
+      if (!mounted) return;
+      setState(() {
+        _favoriteKeys = keys;
+        _favoriteSongs = songs;
+      });
+    } catch (error) {
+      debugPrint('[HOME] favorites load failed: $error');
+    }
+  }
+
+  Future<void> _toggleFavorite(Song song) async {
+    try {
+      await DbHelper.instance.toggleFavorite(song);
+      await _refreshFavorites();
+    } catch (error) {
+      debugPrint('[HOME] favorite toggle failed: $error');
     }
   }
 
@@ -102,31 +191,165 @@ class _HomeScreenState extends State<HomeScreen> {
       final filtered = allSongs.where((song) {
         if (song.isMusic != true) return false;
         if (song.size < 500 * 1024) return false;
-        final ext = song.fileExtension?.toLowerCase() ?? '';
+        final ext = song.fileExtension.toLowerCase();
         return !excludedExtensions.contains(ext);
       }).toList();
 
       final albums = await _audioQuery.queryAlbums();
       final artists = await _audioQuery.queryArtists();
 
+      final List<Song> songs = filtered
+          .map((e) => Song(
+                id: e.id,
+                title: e.title,
+                artist: e.artist ?? 'UNKNOWN ARTIST',
+                album: e.album ?? 'UNKNOWN ALBUM',
+                duration: Duration(milliseconds: e.duration ?? 0),
+                path: e.data,
+              ))
+          .toList();
+
       if (!mounted) return;
       setState(() {
-        _songs = filtered.map((e) => Song(
-          id: e.id,
-          title: e.title,
-          artist: e.artist ?? 'UNKNOWN ARTIST',
-          album: e.album ?? 'UNKNOWN ALBUM',
-          duration: Duration(milliseconds: e.duration ?? 0),
-          path: e.data,
-        )).toList();
-        _albums = albums;
-        _artists = artists;
+        _songs = songs;
+        _albums = albums
+            .map((AlbumModel album) => _AlbumEntry(
+                  name: album.album.trim().isEmpty ? 'UNKNOWN ALBUM' : album.album,
+                  trackCount: album.numOfSongs,
+                ))
+            .toList();
+        _artists = artists
+            .map((ArtistModel artist) => _ArtistEntry(
+                  name: artist.artist.trim().isEmpty
+                      ? 'UNKNOWN ARTIST'
+                      : artist.artist,
+                  albumCount: artist.numberOfAlbums ?? 0,
+                  trackCount: artist.numberOfTracks ?? 0,
+                ))
+            .toList();
         _isLoading = false;
       });
+
+      // Snapshot for the next cold start (the media store scan is the slow part).
+      unawaited(
+        LibraryCacheService.writeSongs(LibraryCacheService.androidScope, songs),
+      );
     } catch (e) {
       if (!mounted) return;
       setState(() => _isLoading = false);
     }
+  }
+
+  /// Windows/Linux/macOS: walk a folder instead of querying a media store.
+  ///
+  /// Uses the incremental scan: only files whose size/mtime changed are parsed
+  /// again, and the snapshot is persisted so the next launch paints instantly.
+  Future<void> _loadDesktopLibrary() async {
+    try {
+      final String? configured = AppSettings.instance.libraryDirectory;
+      final String? root = _libraryPath ??
+          configured ??
+          (await DesktopLibraryService.defaultDirectory())?.path;
+      if (root == null) {
+        if (!mounted) return;
+        setState(() {
+          _hasPermission = true;
+          _isLoading = false;
+        });
+        return;
+      }
+
+      final String scope = LibraryCacheService.desktopScope(root);
+      final LibraryCache cached = await LibraryCacheService.read(scope);
+      if (!mounted) return;
+      if (cached.songs.isNotEmpty && _songs.isEmpty) {
+        setState(() {
+          _songs = cached.songs;
+          _albums = _groupAlbums(cached.songs);
+          _artists = _groupArtists(cached.songs);
+          _libraryPath = root;
+          _hasPermission = true;
+        });
+      }
+
+      final DesktopScanResult result = await DesktopLibraryService.scanWithCache(
+        root,
+        previousCache: cached.files,
+      );
+      if (!mounted) return;
+      setState(() {
+        _songs = result.songs;
+        _albums = _groupAlbums(result.songs);
+        _artists = _groupArtists(result.songs);
+        _libraryPath = root;
+        _hasPermission = true;
+        _isLoading = false;
+      });
+
+      debugPrint(
+        '[LIBRARY] desktop scan: ${result.songs.length} tracks '
+        '(${result.reusedCount} cached, ${result.parsedCount} parsed)',
+      );
+      unawaited(
+        LibraryCacheService.writeSongs(scope, result.songs, files: result.cache),
+      );
+    } catch (_) {
+      if (!mounted) return;
+      setState(() {
+        _hasPermission = true;
+        _isLoading = false;
+      });
+    }
+  }
+
+  Future<void> _chooseFolder() async {
+    final String? directory = await getDirectoryPath(
+      confirmButtonText: 'ИСПОЛЬЗОВАТЬ',
+    );
+    if (directory == null || !mounted) return;
+    setState(() {
+      _libraryPath = directory;
+      _isLoading = true;
+    });
+    // Remembered so the next launch opens the same folder.
+    unawaited(AppSettings.instance.setLibraryDirectory(directory));
+    await _loadDesktopLibrary();
+  }
+
+  List<_AlbumEntry> _groupAlbums(List<Song> songs) {
+    final Map<String, int> counts = <String, int>{};
+    for (final Song song in songs) {
+      final String key = song.album.trim().isEmpty ? 'UNKNOWN ALBUM' : song.album;
+      counts[key] = (counts[key] ?? 0) + 1;
+    }
+    final List<_AlbumEntry> entries = counts.entries
+        .map((MapEntry<String, int> entry) =>
+            _AlbumEntry(name: entry.key, trackCount: entry.value))
+        .toList()
+      ..sort((_AlbumEntry a, _AlbumEntry b) =>
+          a.name.toLowerCase().compareTo(b.name.toLowerCase()));
+    return entries;
+  }
+
+  List<_ArtistEntry> _groupArtists(List<Song> songs) {
+    final Map<String, Set<String>> albums = <String, Set<String>>{};
+    final Map<String, int> tracks = <String, int>{};
+    for (final Song song in songs) {
+      final String key =
+          song.artist.trim().isEmpty ? 'UNKNOWN ARTIST' : song.artist;
+      tracks[key] = (tracks[key] ?? 0) + 1;
+      albums.putIfAbsent(key, () => <String>{}).add(song.album);
+    }
+    final List<_ArtistEntry> entries = tracks.keys
+        .map((String name) => _ArtistEntry(
+              name: name,
+              albumCount: albums[name]?.length ?? 0,
+              trackCount: tracks[name] ?? 0,
+            ))
+        .toList()
+      ..sort((_ArtistEntry a, _ArtistEntry b) =>
+          a.name.toLowerCase().compareTo(b.name.toLowerCase()));
+    return entries;
   }
 
   void _playSong(int index, List<Song> playlist) {
@@ -246,19 +469,33 @@ class _HomeScreenState extends State<HomeScreen> {
                           MaterialPageRoute(builder: (_) => PlaylistsScreen(player: widget.player)),
                         ),
                       ),
+                      const SizedBox(width: 6),
+
+                      TerminalIconButton(
+                        icon: Icons.tune,
+                        tooltip: 'Settings',
+                        size: 36,
+                        iconSize: 18,
+                        onPressed: _openSettings,
+                      ),
                     ],
                   ),
                 ),
                 Padding(
                   padding: const EdgeInsets.symmetric(horizontal: 20),
-                  child: Row(
-                    children: [
-                      _buildTab(0, '[ TRACKS ]'),
-                      const SizedBox(width: 8),
-                      _buildTab(1, '[ ALBUMS ]'),
-                      const SizedBox(width: 8),
-                      _buildTab(2, '[ ARTISTS ]'),
-                    ],
+                  child: SingleChildScrollView(
+                    scrollDirection: Axis.horizontal,
+                    child: Row(
+                      children: [
+                        _buildTab(0, '[ TRACKS ]'),
+                        const SizedBox(width: 8),
+                        _buildTab(1, '[ ALBUMS ]'),
+                        const SizedBox(width: 8),
+                        _buildTab(2, '[ ARTISTS ]'),
+                        const SizedBox(width: 8),
+                        _buildTab(3, '[ FAVORITES ]'),
+                      ],
+                    ),
                   ),
                 ),
                 
@@ -333,12 +570,11 @@ class _HomeScreenState extends State<HomeScreen> {
     if (_currentTab == 0) {
       final displaySongs = _getFilteredSongs();
       if (displaySongs.isEmpty) {
-        return Center(child: Text('[ NO TRACKS FOUND ]', style: AppType.mono(size: 12, color: colors.textSecondary)));
+        return _buildEmptyLibrary(colors);
       }
       return ListView.separated(
         padding: EdgeInsets.only(top: 4, bottom: bottomPadding),
         itemCount: displaySongs.length,
-        // 🎯 ИСПРАВЛЕНО: (_, __)
         separatorBuilder: (_, __) => Divider(
           height: 18,
           thickness: 1.5,
@@ -355,20 +591,92 @@ class _HomeScreenState extends State<HomeScreen> {
     } else if (_currentTab == 1) {
       return _buildGroupedList(
         items: _albums,
-        getName: (item) => (item as AlbumModel).album,
-        buildTile: (item) => _buildAlbumTile(item as AlbumModel, colors),
+        getName: (item) => (item as _AlbumEntry).name,
+        buildTile: (item) => _buildAlbumTile(item as _AlbumEntry, colors),
         colors: colors,
         bottomPadding: bottomPadding,
+      );
+    } else if (_currentTab == 3) {
+      if (_favoriteSongs.isEmpty) {
+        return Center(
+          child: Padding(
+            padding: const EdgeInsets.all(32),
+            child: Text(
+              '[ НЕТ ИЗБРАННОГО ]\nНажми ♥ рядом с треком',
+              textAlign: TextAlign.center,
+              style: AppType.mono(size: 11, color: colors.textSecondary, height: 1.8),
+            ),
+          ),
+        );
+      }
+      return ListView.separated(
+        padding: EdgeInsets.only(top: 4, bottom: bottomPadding),
+        itemCount: _favoriteSongs.length,
+        separatorBuilder: (_, __) => Divider(
+          height: 18,
+          thickness: 1.5,
+          indent: 20,
+          endIndent: 20,
+          color: colors.accentCyan.withValues(alpha: 0.2),
+        ),
+        itemBuilder: (context, index) {
+          final Song song = _favoriteSongs[index];
+          final bool isPlaying = widget.player.currentSong?.id == song.id;
+          return _buildSongTile(
+            song,
+            index,
+            isPlaying,
+            colors,
+            _favoriteSongs,
+          );
+        },
       );
     } else {
       return _buildGroupedList(
         items: _artists,
-        getName: (item) => (item as ArtistModel).artist,
-        buildTile: (item) => _buildArtistTile(item as ArtistModel, colors),
+        getName: (item) => (item as _ArtistEntry).name,
+        buildTile: (item) => _buildArtistTile(item as _ArtistEntry, colors),
         colors: colors,
         bottomPadding: bottomPadding,
       );
     }
+  }
+
+  /// Empty library state. On desktop it also offers the folder picker, which is
+  /// the replacement for the Android media-store import.
+  Widget _buildEmptyLibrary(NeonColors colors) {
+    return Center(
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: <Widget>[
+          Text(
+            '[ NO TRACKS FOUND ]',
+            style: AppType.mono(size: 12, color: colors.textSecondary),
+          ),
+          if (_libraryPath != null) ...<Widget>[
+            const SizedBox(height: 6),
+            Text(
+              _libraryPath!,
+              maxLines: 2,
+              textAlign: TextAlign.center,
+              overflow: TextOverflow.ellipsis,
+              style: AppType.mono(
+                size: 8,
+                color: colors.accentPink.withValues(alpha: 0.6),
+              ),
+            ),
+          ],
+          if (!_usesSystemMediaStore) ...<Widget>[
+            const SizedBox(height: 16),
+            TerminalButton(
+              label: '[ CHOOSE FOLDER ]',
+              compact: true,
+              onPressed: _chooseFolder,
+            ),
+          ],
+        ],
+      ),
+    );
   }
 
   Widget _buildSongTile(Song song, int index, bool isPlaying, NeonColors colors, List<Song> currentPlaylist) {
@@ -398,10 +706,25 @@ class _HomeScreenState extends State<HomeScreen> {
                   ],
                 ),
               ),
+              const SizedBox(width: 6),
+              _buildFavoriteButton(song, colors),
             ],
           ),
         ),
       ),
+    );
+  }
+
+  Widget _buildFavoriteButton(Song song, NeonColors colors) {
+    final bool isFavorite = _favoriteKeys.contains(DbHelper.favoriteKey(song));
+    return TerminalIconButton(
+      icon: isFavorite ? Icons.favorite : Icons.favorite_border,
+      tooltip: isFavorite ? 'Убрать из избранного' : 'В избранное',
+      size: 34,
+      iconSize: 17,
+      active: isFavorite,
+      inactiveColor: colors.textSecondary.withValues(alpha: 0.55),
+      onPressed: () => _toggleFavorite(song),
     );
   }
 
@@ -468,20 +791,20 @@ class _HomeScreenState extends State<HomeScreen> {
     );
   }
 
-  Widget _buildAlbumTile(AlbumModel album, NeonColors colors) {
+  Widget _buildAlbumTile(_AlbumEntry album, NeonColors colors) {
     return ListTile(
       leading: Icon(Icons.album, color: colors.accentCyan),
       title: Text(
-        album.album,
+        album.name,
         style: AppType.mono(size: 13, color: colors.textPrimary),
       ),
       subtitle: Text(
-        '${album.numOfSongs} TRACKS',
+        '${album.trackCount} TRACKS',
         style: AppType.mono(size: 8, color: colors.textSecondary),
       ),
       onTap: () {
         setState(() {
-          _filterAlbum = album.album;
+          _filterAlbum = album.name;
           _filterArtist = null;
           _currentTab = 0;
         });
@@ -489,26 +812,47 @@ class _HomeScreenState extends State<HomeScreen> {
     );
   }
 
-  Widget _buildArtistTile(ArtistModel artist, NeonColors colors) {
+  Widget _buildArtistTile(_ArtistEntry artist, NeonColors colors) {
     return ListTile(
       leading: Icon(Icons.person, color: colors.accentPink),
       title: Text(
-        artist.artist,
+        artist.name,
         style: AppType.mono(size: 13, color: colors.textPrimary),
       ),
       subtitle: Text(
-        '${artist.numberOfAlbums} ALBUMS / ${artist.numberOfTracks} TRACKS',
+        '${artist.albumCount} ALBUMS / ${artist.trackCount} TRACKS',
         style: AppType.mono(size: 8, color: colors.textSecondary),
       ),
       onTap: () {
         setState(() {
-          _filterArtist = artist.artist;
+          _filterArtist = artist.name;
           _filterAlbum = null;
           _currentTab = 0;
         });
       },
     );
   }
+}
+
+/// Album row of the library, independent of the platform media store.
+class _AlbumEntry {
+  const _AlbumEntry({required this.name, required this.trackCount});
+
+  final String name;
+  final int trackCount;
+}
+
+/// Artist row of the library, independent of the platform media store.
+class _ArtistEntry {
+  const _ArtistEntry({
+    required this.name,
+    required this.albumCount,
+    required this.trackCount,
+  });
+
+  final String name;
+  final int albumCount;
+  final int trackCount;
 }
 
 class GlitchSearchDelegate extends SearchDelegate<Song?> {

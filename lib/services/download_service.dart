@@ -1,8 +1,11 @@
 import 'dart:convert';
 
 import 'package:http/http.dart' as http;
+import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 import 'dart:io';
+
+import 'app_settings.dart';
 
 class DownloadService {
   static final DownloadService _instance = DownloadService._internal();
@@ -10,6 +13,32 @@ class DownloadService {
   factory DownloadService() => _instance;
 
   DownloadService._internal();
+
+  /// Folder Jamendo downloads are written to.
+  ///
+  /// The user can override it in settings; if that folder cannot be created
+  /// (removed drive, revoked permission) the app falls back to the sandboxed
+  /// documents directory instead of failing the download.
+  static Future<String> resolveDownloadDirectory() async {
+    final String? custom = AppSettings.instance.downloadDirectory;
+    if (custom != null) {
+      try {
+        final Directory directory = Directory(custom);
+        if (!await directory.exists()) {
+          await directory.create(recursive: true);
+        }
+        return directory.path;
+      } catch (_) {
+        // Fall through to the default location.
+      }
+    }
+    final Directory documents = await getApplicationDocumentsDirectory();
+    final Directory directory = Directory(p.join(documents.path, 'downloads'));
+    if (!await directory.exists()) {
+      await directory.create(recursive: true);
+    }
+    return directory.path;
+  }
 
   /// Download a track from Jamendo API
   /// Returns the local file path if successful, null otherwise
@@ -60,10 +89,9 @@ class DownloadService {
       }
 
       // Get the downloads directory
-      final Directory downloadsDir = await getApplicationDocumentsDirectory();
-      final String downloadsPath = '${downloadsDir.path}/downloads';
+      final String downloadsPath = await resolveDownloadDirectory();
       final Directory dir = Directory(downloadsPath);
-      
+
       // Create the directory if it doesn't exist
       if (!dir.existsSync()) {
         await dir.create(recursive: true);
@@ -72,7 +100,7 @@ class DownloadService {
       // Create a safe filename
       final String safeTitle = title.replaceAll(RegExp(r'[<>:/"\\|?*]'), '_');
       final String safeArtist = artist.replaceAll(RegExp(r'[<>:/"\\|?*]'), '_');
-      final String filename = '${safeArtist} - ${safeTitle}.mp3';
+      final String filename = '$safeArtist - $safeTitle.mp3';
       final String filePath = '${dir.path}/$filename';
 
       // Save the file

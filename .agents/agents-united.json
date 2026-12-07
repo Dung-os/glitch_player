@@ -1,0 +1,47 @@
+{
+  "$schema": "https://agents-united.dev/schema/lockfile.v1.json",
+  "version": 1,
+  "installed": {
+    "bundles": [],
+    "agents": [
+      "subagent-cross-platform-specialist.md",
+      "subagent-android-architect.md",
+      "subagent-code-reviewer.md",
+      "subagent-ui-designer.md"
+    ],
+    "skills": [],
+    "workflows": []
+  },
+  "files": {
+    "agents/subagent-cross-platform-specialist.md": {
+      "hash": "sha256:16a7c787f23760a95fd3e4f9e1c5a514f85cac511e85cf7424914c33331a2639",
+      "owners": [],
+      "method": "copy",
+      "installedAt": "2026-12-07T19:04:21.283Z"
+    },
+    "agents/subagent-android-architect.md": {
+      "hash": "sha256:baa058b1c322a36161396b30d300a3c8578ac3c4734f4457b1897ff10a7f3697",
+      "owners": [],
+      "method": "copy",
+      "installedAt": "2026-12-07T19:04:22.004Z"
+    },
+    "agents/subagent-code-reviewer.md": {
+      "hash": "sha256:c850d70c2166e58a8545ee1ba9c5bef1615d9141cdfb2d6ade96fa5f76e7e52f",
+      "owners": [],
+      "method": "copy",
+      "installedAt": "2026-12-07T19:04:23.006Z"
+    },
+    "agents/subagent-ui-designer.md": {
+      "hash": "sha256:9517ceeef92ad45f7bccfc6b892b6f568167142a6c2c8cfd6c5ca0fff4c705db",
+      "owners": [],
+      "method": "copy",
+      "installedAt": "2026-12-07T19:04:24.052Z"
+    }
+  },
+  "scope": "project",
+  "method": "copy",
+  "hosts": [
+    "agents"
+  ],
+  "fanout": []
+}

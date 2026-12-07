@@ -12,7 +12,6 @@ dependencies:
     sdk: flutter
   cupertino_icons: ^1.0.8
   google_fonts: ^6.2.1
-  just_audio: ^0.9.42
   audio_service: ^0.18.15
   on_audio_query: ^2.9.0
   permission_handler: ^11.3.1
@@ -21,10 +20,15 @@ dependencies:
   path_provider: ^2.1.4
   http: ^1.2.2
   intl: ^0.19.0
-  flutter_lyric: ^4.1.0
   yandex_music: ^1.2.2 # <--- ИСПРАВЛЕНО
   webview_flutter: ^4.8.0
   flutter_secure_storage: ^9.2.2
+  media_kit: ^1.2.6
+  media_kit_libs_audio: ^1.0.7
+  system_alert_window: ^2.0.11
+  file_selector: ^1.1.0
+  sqflite_common_ffi: ^2.4.7
+  shared_preferences: ^2.5.6
 
 dev_dependencies:
   flutter_test:

@@ -1,135 +1,169 @@
-# GL1TCH//PLAYER
+<div align="center">
 
-Atmospheric local music player for Flutter with a **Dark Minimalist** base and
-**Weirdcore / Glitch** details. Runs on Android (media-store library) and on
-Windows / Linux / macOS (folder-based library).
-
-## Features
-
-- Android/iOS local audio discovery through `on_audio_query`; desktop builds scan
-  a folder instead (folder picker via `file_selector`, tags read with a built-in
-  ID3v2 / FLAC metadata parser).
-- Cross-platform playback engine powered by `media_kit` (libmpv) with play,
-  pause, next, previous, shuffle, repeat-one/repeat-all and seek support.
-- Blurred full-screen artwork, glitching cover transitions, neon frame and
-  drifting kaomoji (`( ﾟ∀ﾟ)`).
-- VT323 display type and Share Tech Mono interface type via `google_fonts`.
-- Windows 95-inspired segmented seek bar made from `█` / `░`.
-- Automatic synchronized lyrics from the LRCLIB API via `http`, parsed by the
-  in-house `LyricsDocument` (LRC `[mm:ss.xx]`, multi-timestamp lines, `[offset:]`)
-  and drawn by `KaraokeLyrics`, a custom painter with **per-character karaoke
-  highlighting**: the sung part of the active line is `accentCyan`, the rest is
-  `textSecondary`, interpolated per frame with `Curves.easeOut` so the wipe stays
-  smooth without jitter. Unavailable lyrics show `[ LYRICS NOT FOUND ]`.
-- Floating island overlay (`system_alert_window`) with cover, title, progress and
-  Prev / Play / Next / Close buttons — Android only, and fully optional.
-- Runtime audio permission flow:
-  - Android 13+: `READ_MEDIA_AUDIO` (`Permission.audio`).
-  - Android 12 and below: `READ_EXTERNAL_STORAGE` (`Permission.storage`).
-  - iOS: media library access (`Permission.mediaLibrary`).
-
-## Overlay (floating island)
-
-The overlay is drawn by a second Flutter engine (`overlayMain` entry point) in a
-`SYSTEM_ALERT_WINDOW` window. It never blocks playback:
-
-1. In the player screen tap the picture-in-picture button in the transport row.
-2. The app asks for the "Display over other apps" permission
-   (`Settings.ACTION_MANAGE_OVERLAY_PERMISSION`).
-3. If the permission is missing or the system refuses to add the window,
-   `OverlayService` silently returns `false`, shows a short hint and the player
-   keeps working — the media notification stays the primary control surface.
-
-### Xiaomi / Poco / Redmi (HyperOS & MIUI)
-
-HyperOS and MIUI ship an extra per-app switch that is not part of standard
-Android and silently suppresses overlays even when the system-wide overlay
-permission is granted. For the floating island to appear on these devices you
-must also enable, in the phone settings for **Glitch Player**:
-
-- **Автозапуск** (Autostart),
-- **Отображение поверх других окон** (Display pop-up windows while running in
-  the background),
-- and allow the app to stay in the background (battery saver: **No
-  restrictions**).
-
-The same text is shown inside the app when the overlay cannot be created.
-
-## Run
-
-```bash
-flutter pub get
-flutter run
+```text
+ ██████╗ ██╗      ██╗████████╗ ██████╗██╗  ██╗      ██████╗ ██╗      █████╗ ██╗   ██╗███████╗██████╗
+██╔════╝ ██║     ███║╚══██╔══╝██╔════╝██║  ██║      ██╔══██╗██║     ██╔══██╗╚██╗ ██╔╝██╔════╝██╔══██╗
+██║  ███╗██║     ╚██║   ██║   ██║     ███████║█████╗██████╔╝██║     ███████║ ╚████╔╝ █████╗  ██████╔╝
+██║   ██║██║      ██║   ██║   ██║     ██╔══██║╚════╝██╔═══╝ ██║     ██╔══██║  ╚██╔╝  ██╔══╝  ██╔══██╗
+╚██████╔╝███████╗ ██║   ██║   ╚██████╗██║  ██║      ██║     ███████╗██║  ██║   ██║   ███████╗██║  ██║
+ ╚═════╝ ╚══════╝ ╚═╝   ╚═╝    ╚═════╝╚═╝  ╚═╝      ╚═╝     ╚══════╝╚═╝  ╚═╝   ╚═╝   ╚══════╝╚═╝  ╚═╝
 ```
 
-Android needs a real device for library scanning. On Windows/Linux the app opens
-with an empty library and a `[ CHOOSE FOLDER ]` button.
+### `LOCAL AUDIO INTERFACE // 音楽 // CYBERPUNK & WEIRDCORE MUSIC PLAYER`
 
-The first launch needs internet access because `google_fonts` fetches VT323 and
-Share Tech Mono. Lyrics lookup also uses the network. Android's `INTERNET`
-permission is included for both. Without a connection (or when LRCLIB has no
-synced text for a track), the player remains fully usable and shows
-`[ LYRICS NOT FOUND ]`.
+[![Flutter](https://img.shields.io/badge/Flutter-3.47%2B-02569B?style=for-the-badge&logo=flutter&logoColor=white)](https://flutter.dev)
+[![Dart](https://img.shields.io/badge/Dart-3.13%2B-0175C2?style=for-the-badge&logo=dart&logoColor=white)](https://dart.dev)
+[![Engine](https://img.shields.io/badge/Audio-media__kit%20%2F%20libmpv-D45562?style=for-the-badge)](https://pub.dev/packages/media_kit)
+[![Platforms](https://img.shields.io/badge/Platforms-Android%20%7C%20Windows%20%7C%20Linux-56B8B0?style=for-the-badge)](#сборка-и-запуск)
 
-## Build
+Атмосферный кросс-платформенный музыкальный плеер на Flutter в эстетике **Cyberpunk / Dark Minimal / Retro-Terminal / Weirdcore**.  
+Работает на **Android** (MediaStore + системная шторка + верхний Dynamic Island) и на **Windows / Linux / macOS** (сканирование папок с собственным парсером ID3v2 / FLAC).
 
-```powershell
-# Android APK only
-.\build_release.ps1 -Target apk
+</div>
 
-# Everything this host can produce (APK + Windows bundle on Windows; APK + Linux
-# bundle on Linux), bumping the build number in pubspec.yaml once
-.\build_release.ps1 -Target all
+---
 
-# Bump the version without building
-.\build_release.ps1 -SkipVersionBump -Target apk
+## Возможности
+
+### Аудиодвижок и воспроизведение
+- **`media_kit` (libmpv)** — стабильное кросс-платформенное воспроизведение локальной медиатеки (MP3, FLAC и др.) с `PlayerConfiguration` и нативными свойствами `libmpv`.
+- **Crossfade (0–5 с)** — плавное затухание хвоста трека (`Curves.easeIn`) без изменения пользовательской громкости.
+- **Gapless Playback** — бесшовное склеивание треков через `gapless-audio=yes/no`.
+- **Эквалайзер** — пресеты `FLAT`, `BASS`, `VOCAL` напрямую через аудиофильтр `libmpv` (`af`).
+- **Системная шторка и Audio Focus (Android 13/14/15 / HyperOS)** — интеграция `audio_service` + `audio_session` (`AudioSessionConfiguration.music()`): управление из шторки и с экрана блокировки, настраиваемый набор кнопок, авто-пауза при отключении наушников и звонках, встроенная диагностика в настройках.
+
+### Верхний Dynamic Island (Android)
+- Автоматически появляется вверху экрана при сворачивании плеера во время воспроизведения в виде **компактной капсулы (`184 × 38 dp`)** с мини-обложкой и живым 4-полосным эквалайзером.
+- **По нажатию** раскрывается в карточку **`344 × 158 dp`** в стиле Dynamic Island с неоновым свечением, обложкой, `Prev / Play-Pause / Next / ♥` и прогресс-баром.
+- **По нажатию на раскрытую карточку** разворачивает приложение и сразу открывает экран текущего трека.
+- **Синхронизируется с темой приложения** (включая Soft и Contrast режимы) и автоматически исчезает при возврате в приложение или полном закрытии из Recents.
+
+### Визуал, темы и караоке
+- **4 темы × 2 режима интенсивности** (переключаются в `Настройки → Внешний вид`):
+  - **Мягкие (`Soft`)** — спокойные приглушённые палитры, комфортные для OLED-экранов.
+  - **Контрастные (`Contrast`)** — агрессивный кислотный неон, CRT-блики, двойное свечение обложки и живой **Blackwall** с дыханием барьера и падающими красными иероглифами.
+  - Палитры: `DARK`, `CRT MONITOR`, `DAYCORE`, `BLACKWALL`.
+- **Гибкая кастомизация**: прозрачность панелей (`40%–100%`), выбор моноширинного шрифта (`Share Tech Mono`, `JetBrains Mono`, `Fira Code`, `System Mono`) и размер обложки (`Компакт`, `Средняя`, `Большая`).
+- **Посимвольное караоке (`KaraokeLyrics`)** — автоматическая подгрузка синхронизированных текстов из [LRCLIB](https://lrclib.net), собственный парсер LRC (`LyricsDocument`) и плавная 60fps-подсветка через `CustomPainter` + `RepaintBoundary` с перемоткой по тапу на строку.
+- **GlitchCover & Win95-прогресс-бар** — глитч-переходы обложек с RGB-сплитом и терминальный прогресс-бар `█ / ░`.
+
+### Умная библиотека, очередь и аналитика
+- **Умная очередь `[ UP NEXT ]`** — перестановка треков перетаскиванием (drag-and-drop), переход к треку и удаление с синхронизацией `media_kit`.
+- **Избранное** — отдельная таблица в SQLite (`favorites`), сердечко на экране трека, в списке и в островке, вкладка `[ FAVORITES ]`.
+- **Плейлисты + Импорт Яндекс.Музыки** — быстрые коллекции (`Избранное` и `Up Next`), локальные папки в SQLite, импорт плейлистов Яндекс.Музыки (OAuth) с сохранением фильтра `STREAM / YANDEX`.
+- **Аналитика прослушиваний (`fl_chart`)** — статистика за 7 / 30 / 180 / 365 дней, общее время, топ-5 треков и **круговая диаграмма топ-артистов**.
+- **Инкрементальное сканирование и кэш** — мгновенный холодный старт из снапшота `LibraryCacheService`, переиспользование тегов MP3/FLAC по `mtime:size` на десктопе.
+
+---
+
+## Архитектура
+
+```mermaid
+flowchart LR
+    UI["Widgets & Screens\n(Home / Player / Queue / Playlists / Settings / Analytics)"]
+    APH["AudioPlayerHandler\n(ChangeNotifier + Play Analytics)"]
+    CAH["CustomAudioHandler\n(BaseAudioHandler + audio_session + EQ / Crossfade / Gapless)"]
+    MK["media_kit / libmpv"]
+    OS["Android Media Session\n& Notification Shade"]
+    OV["OverlayController ↔ overlayMain()\n(Top Dynamic Island)"]
+    DB["DbHelper (SQLite / FFI)\nplaylists · favorites · play_history"]
+
+    UI --> APH
+    APH --> CAH
+    CAH --> MK
+    CAH --> OS
+    APH --> DB
+    APH --> OV
 ```
 
-Desktop bundles cannot be cross-compiled: `flutter build windows` needs a Windows
-host and `flutter build linux` needs a Linux host. Unsupported targets are skipped
-with a warning.
+> **Строгое правило слоёв**: виджеты никогда не импортируют `media_kit` напрямую — всё взаимодействие идёт через `AudioPlayerHandler → CustomAudioHandler → media_kit`.
 
-## Structure
+---
+
+## Структура проекта
 
 ```text
 lib/
-  main.dart
-  models/lyrics_document.dart
-  models/song_model.dart
-  screens/home_screen.dart
-  screens/player_screen.dart
-  services/audio_player_handler.dart
-  services/artwork_service.dart
-  services/custom_audio_handler.dart
-  services/db_helper.dart
-  services/desktop_library_service.dart
-  services/lyrics_service.dart
-  services/overlay_service.dart
-  theme/app_theme.dart
-  utils/formatters.dart
-  widgets/karaoke_lyrics.dart
-  widgets/lyrics_panel.dart
-  widgets/overlay_widget.dart
-  widgets/...
+├── main.dart                         # Точка входа (main + overlayMain + AudioService.init)
+├── models/
+│   ├── lyrics_document.dart          # Парсер LRC ([mm:ss.xx], [offset:], бинарный поиск)
+│   ├── playlist_model.dart           # Playlist & PlaylistSong
+│   └── song_model.dart               # Song
+├── screens/
+│   ├── home_screen.dart              # Медиатека (Tracks / Albums / Artists / Favorites)
+│   ├── player_screen.dart            # Экран «Сейчас играет» + караоке + Next bar
+│   ├── queue_screen.dart             # Умная очередь [ UP NEXT ] с drag-and-drop
+│   ├── playlists_screen.dart         # Быстрые коллекции + локальные плейлисты + Яндекс
+│   ├── playlist_detail_screen.dart   # Треки плейлиста + загрузка Jamendo
+│   ├── settings_screen.dart          # Вкладки: Аудио / Внешний вид / Библиотека / Система
+│   └── analytics_screen.dart         # Аналитика прослушиваний + fl_chart PieChart
+├── services/
+│   ├── app_settings.dart             # SharedPreferences (темы, EQ, crossfade, шрифт, прозрачность)
+│   ├── audio_player_handler.dart     # UI-фасад + трекинг прослушиваний
+│   ├── custom_audio_handler.dart     # media_kit + audio_service + audio_session
+│   ├── overlay_service.dart          # Верхний Dynamic Island (pill ↔ expanded + bridge)
+│   ├── db_helper.dart                # SQLite (Android) / sqflite_common_ffi (Desktop)
+│   ├── desktop_library_service.dart  # Рекурсивный скан + ридер тегов ID3v2 / FLAC
+│   ├── library_cache_service.dart    # Снапшоты библиотеки и кэш отпечатков файлов
+│   ├── lyrics_service.dart           # LRCLIB API клиент
+│   └── artwork_service.dart          # Встроенные обложки с кэшем
+├── theme/
+│   ├── app_theme.dart                # 4 палитры × Soft/Contrast + AppType
+│   └── theme_controller.dart         # Контроллер активной темы
+└── widgets/
+    ├── atmosphere.dart               # Фоны, сканлайны, живой Blackwall-барьер
+    ├── glitch_cover.dart             # Обложка с RGB-глитчем и неоновыми бликами
+    ├── karaoke_lyrics.dart           # 60fps посимвольный караоке-рендерер
+    ├── overlay_widget.dart           # UI верхнего Dynamic Island (второй FlutterEngine)
+    ├── mini_player.dart              # Нижний мини-плеер
+    ├── terminal_button.dart          # Контролы в стиле терминала
+    └── win95_progress_bar.dart       # Сегментированный прогресс-бар
 ```
 
-### Playback layers
+---
 
-- `lib/services/custom_audio_handler.dart` — `CustomAudioHandler extends
-  BaseAudioHandler` (audio_service), owns the `media_kit` player, the queue,
-  shuffle/repeat and broadcasts `playbackState` + `mediaItem` to the Android
-  media notification.
-- `lib/services/audio_player_handler.dart` — `AudioPlayerHandler extends
-  ChangeNotifier`, the UI facade that also records play analytics.
+## Сборка и запуск
 
-Widgets never touch the player package directly: `widget → AudioPlayerHandler →
-CustomAudioHandler → media_kit`.
+### Требования
+- **Flutter** `3.47+` / **Dart** `3.13+`
+- Для Android: Android SDK (API 24+, `compileSdk 37`) и реальное устройство для сканирования локальной медиатеки.
+- Для Linux: `sudo apt install libmpv-dev mpv clang cmake ninja-build pkg-config libgtk-3-dev`
+- Для Windows: Visual Studio с C++ Desktop Workload.
 
-### Overlay layers
+### Быстрый старт
+```powershell
+flutter pub get
+flutter analyze
+flutter test
+flutter run
+```
 
-- `lib/services/overlay_service.dart` — `OverlayService` (permission checks,
-  show/hide/update, the main-isolate side of the message bridge, and
-  `OverlayController` which mirrors the player state into the island).
-- `lib/widgets/overlay_widget.dart` — `OverlayApp` / `OverlayWidget`, the UI that
-  runs in the overlay engine; `overlayMain()` in `lib/main.dart` is its entry
-  point.
+### Сборка релизов
+```powershell
+# Android APK (debug / release)
+flutter build apk --debug
+.\build_release.ps1 -Target apk
+
+# Windows / Linux / все доступные таргеты хоста
+.\build_release.ps1 -Target windows
+.\build_release.ps1 -Target all
+.\build_release.ps1 -SkipVersionBump -Target apk
+```
+
+---
+
+## Настройка на Xiaomi / Poco / Redmi (HyperOS & MIUI)
+
+На прошивках HyperOS/MIUI для стабильной работы **верхнего Dynamic Island** и **шторки уведомлений** в настройках приложения **Glitch Player** рекомендуется включить:
+1. **Уведомления** — разрешить показ уведомлений и экран блокировки (в приложении есть быстрая кнопка `Настройки → Система → Настройки ОС`).
+2. **Автозапуск** (*Autostart*) и **Отображение поверх других окон** (*Display pop-up windows while running in background*).
+3. **Контроль активности** — *Нет ограничений*.
+
+---
+
+## Тестирование
+
+```powershell
+flutter test
+```
+Покрыты `LyricsService`, `AppSettings` (clamping, `ThemeIntensity`, безопасные дефолты), все 8 палитр `AppTheme` (`4 × Soft/Contrast`), `OverlayWidget` (компактная капсула `184×38` и раскрытая карточка `344×158`) и форматирование длительностей.

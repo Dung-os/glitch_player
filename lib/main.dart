@@ -7,6 +7,7 @@ import 'package:flutter/material.dart';
 import 'package:media_kit/media_kit.dart';
 
 import 'screens/home_screen.dart';
+import 'screens/player_screen.dart';
 import 'screens/splash_screen.dart';
 import 'services/app_settings.dart';
 import 'services/audio_player_handler.dart';
@@ -57,27 +58,34 @@ Future<CustomAudioHandler> _initializeAudioHandler() async {
   final bool hasMediaSession = !kIsWeb && (Platform.isAndroid || Platform.isIOS);
   if (hasMediaSession) {
     try {
-      return await AudioService.init(
+      final CustomAudioHandler handler = await AudioService.init(
         builder: () => CustomAudioHandler(),
         config: const AudioServiceConfig(
-          androidNotificationChannelId: 'com.example.glitch_player.audio',
+          // Fresh v2 channel ID ensures HyperOS / Android 14 recreates the
+          // notification channel cleanly after POST_NOTIFICATIONS is granted.
+          androidNotificationChannelId: 'com.example.glitch_player.audio.v2',
           androidNotificationChannelName: 'Glitch Player Audio',
-          androidNotificationChannelDescription: 'Playback controls for GL1TCH PLAYER',
-          // The channel icon also becomes the media-session icon the lock
-          // screen draws next to the track.
-          androidNotificationIcon: 'mipmap/ic_launcher',
+          androidNotificationChannelDescription:
+              'Playback controls for GL1TCH PLAYER',
+          // Monochrome 24dp vector small notification icon required by Android
+          // 14 / HyperOS (adaptive launcher icons are rejected or blanked).
+          androidNotificationIcon: 'drawable/ic_stat_glitch',
+          androidNotificationOngoing: true,
+          // Mandatory pair with `androidNotificationOngoing: true`; Android
+          // 13/14 Media Resumption keeps the media card in shade while paused.
+          androidStopForegroundOnPause: true,
           androidShowNotificationBadge: true,
           androidNotificationClickStartsActivity: true,
           androidResumeOnClick: true,
-          // The service must stay in the foreground while paused, otherwise
-          // Android drops the media session and the lock-screen player
-          // disappears the moment playback pauses. `androidNotificationOngoing`
-          // cannot be combined with this flag (audio_service asserts on it).
-          androidStopForegroundOnPause: false,
         ),
       );
+      MediaSessionDiagnostics.initialized = true;
+      MediaSessionDiagnostics.lastError = null;
+      return handler;
     } catch (error) {
       // Audio session unavailable: keep playback alive without the notification.
+      MediaSessionDiagnostics.initialized = false;
+      MediaSessionDiagnostics.lastError = error.toString();
       debugPrint('[PLAYER] audio session unavailable: $error');
     }
   }
@@ -94,15 +102,39 @@ class GlitchPlayerApp extends StatefulWidget {
 }
 
 class _GlitchPlayerAppState extends State<GlitchPlayerApp> with WidgetsBindingObserver {
+  final GlobalKey<NavigatorState> _navigatorKey = GlobalKey<NavigatorState>();
   late final AudioPlayerHandler _player = AudioPlayerHandler(handler: widget.audioHandler);
   final ThemeController _themeController = ThemeController();
   bool _showSplash = true;
+  bool _playerScreenOpen = false;
 
   @override
   void initState() {
     super.initState();
     OverlayController.instance.attach(_player);
+    OverlayController.instance.onOpenPlayer = _openPlayerFromOverlay;
     WidgetsBinding.instance.addObserver(this);
+  }
+
+  void _openPlayerFromOverlay() {
+    if (!mounted) return;
+    if (_showSplash) {
+      setState(() => _showSplash = false);
+    }
+    if (!_player.hasTrack || _playerScreenOpen) return;
+    final NavigatorState? navigator = _navigatorKey.currentState;
+    if (navigator == null) return;
+    _playerScreenOpen = true;
+    unawaited(
+      navigator
+          .push<void>(
+            MaterialPageRoute<void>(
+              settings: const RouteSettings(name: '/player'),
+              builder: (_) => PlayerScreen(player: _player),
+            ),
+          )
+          .whenComplete(() => _playerScreenOpen = false),
+    );
   }
 
   @override
@@ -118,6 +150,7 @@ class _GlitchPlayerAppState extends State<GlitchPlayerApp> with WidgetsBindingOb
     WidgetsBinding.instance.removeObserver(this);
     // The overlay controller lives for the whole process: only release the
     // player reference so a rebuilt app can attach a fresh one.
+    OverlayController.instance.onOpenPlayer = null;
     OverlayController.instance.detach();
     _player.dispose();
     _themeController.dispose();
@@ -127,9 +160,13 @@ class _GlitchPlayerAppState extends State<GlitchPlayerApp> with WidgetsBindingOb
   @override
   Widget build(BuildContext context) {
     return AnimatedBuilder(
-      animation: _themeController,
+      animation: Listenable.merge(<Listenable>[
+        _themeController,
+        AppSettings.instance,
+      ]),
       builder: (BuildContext context, Widget? child) {
         return MaterialApp(
+          navigatorKey: _navigatorKey,
           title: 'Glitch Player',
           debugShowCheckedModeBanner: false,
           theme: _themeController.themeData,

@@ -7,7 +7,8 @@ import '../models/song_model.dart';
 import 'custom_audio_handler.dart';
 import 'db_helper.dart';
 
-export 'custom_audio_handler.dart' show AudioEngineState, AudioRepeatMode;
+export 'custom_audio_handler.dart'
+    show AudioEngineState, AudioRepeatMode, MediaSessionDiagnostics;
 
 /// UI-facing facade over [CustomAudioHandler].
 ///
@@ -68,6 +69,11 @@ class AudioPlayerHandler extends ChangeNotifier {
 
   void setQueue(List<Song> newQueue) => _handler.setQueue(newQueue);
 
+  Future<void> moveQueueItem(int oldIndex, int newIndex) =>
+      _handler.moveQueueItem(oldIndex, newIndex);
+
+  Future<void> removeQueueItem(int index) => _handler.removeQueueItemAt(index);
+
   Future<void> playAt(int index) => _handler.playAt(index);
 
   Future<void> play() => _handler.play();
@@ -87,6 +93,8 @@ class AudioPlayerHandler extends ChangeNotifier {
   void cycleRepeatMode() => unawaited(_handler.cycleRepeatMode());
 
   Future<void> setVolume(double volume) => _handler.setVolume(volume);
+
+  void refreshMediaSession() => _handler.refreshMediaSession();
 
   // --- Play analytics ---
 

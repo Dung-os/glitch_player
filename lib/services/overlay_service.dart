@@ -4,16 +4,18 @@ import 'dart:isolate';
 import 'dart:ui' as ui;
 
 import 'package:flutter/foundation.dart';
-import 'package:flutter/widgets.dart' show AppLifecycleState;
+import 'package:flutter/services.dart' show MethodChannel;
+import 'package:flutter/widgets.dart' show AppLifecycleState, VoidCallback;
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 import 'package:system_alert_window/system_alert_window.dart';
-import 'package:system_alert_window/utils/constants.dart' as saw;
 
 import '../models/song_model.dart';
+import '../theme/app_theme.dart';
 import 'app_settings.dart';
 import 'artwork_service.dart';
 import 'audio_player_handler.dart';
+import 'db_helper.dart';
 
 /// Debug tracer for the overlay pipeline.
 ///
@@ -34,6 +36,10 @@ enum OverlayAction {
   toggle('toggle'),
   next('next'),
   previous('previous'),
+  expand('expand'),
+  collapse('collapse'),
+  favorite('favorite'),
+  openPlayer('openPlayer'),
   close('close');
 
   const OverlayAction(this.wire);
@@ -59,6 +65,15 @@ class OverlaySnapshot {
     this.position = Duration.zero,
     this.duration = Duration.zero,
     this.artworkPath,
+    this.expanded = false,
+    this.isFavorite = false,
+    this.accentCyan = 0xFF56B8B0,
+    this.accentPink = 0xFFD698A8,
+    this.bgOverlay = 0xFF14171C,
+    this.textPrimary = 0xFFE6EAF0,
+    this.textSecondary = 0xFF8E96A4,
+    this.isBlackwall = false,
+    this.isContrast = false,
   });
 
   final String title;
@@ -67,6 +82,15 @@ class OverlaySnapshot {
   final Duration position;
   final Duration duration;
   final String? artworkPath;
+  final bool expanded;
+  final bool isFavorite;
+  final int accentCyan;
+  final int accentPink;
+  final int bgOverlay;
+  final int textPrimary;
+  final int textSecondary;
+  final bool isBlackwall;
+  final bool isContrast;
 
   OverlaySnapshot copyWith({
     String? title,
@@ -75,6 +99,15 @@ class OverlaySnapshot {
     Duration? position,
     Duration? duration,
     String? artworkPath,
+    bool? expanded,
+    bool? isFavorite,
+    int? accentCyan,
+    int? accentPink,
+    int? bgOverlay,
+    int? textPrimary,
+    int? textSecondary,
+    bool? isBlackwall,
+    bool? isContrast,
   }) {
     return OverlaySnapshot(
       title: title ?? this.title,
@@ -83,6 +116,15 @@ class OverlaySnapshot {
       position: position ?? this.position,
       duration: duration ?? this.duration,
       artworkPath: artworkPath ?? this.artworkPath,
+      expanded: expanded ?? this.expanded,
+      isFavorite: isFavorite ?? this.isFavorite,
+      accentCyan: accentCyan ?? this.accentCyan,
+      accentPink: accentPink ?? this.accentPink,
+      bgOverlay: bgOverlay ?? this.bgOverlay,
+      textPrimary: textPrimary ?? this.textPrimary,
+      textSecondary: textSecondary ?? this.textSecondary,
+      isBlackwall: isBlackwall ?? this.isBlackwall,
+      isContrast: isContrast ?? this.isContrast,
     );
   }
 
@@ -94,6 +136,15 @@ class OverlaySnapshot {
       'positionMs': position.inMilliseconds,
       'durationMs': duration.inMilliseconds,
       'artworkPath': artworkPath,
+      'expanded': expanded,
+      'isFavorite': isFavorite,
+      'accentCyan': accentCyan,
+      'accentPink': accentPink,
+      'bgOverlay': bgOverlay,
+      'textPrimary': textPrimary,
+      'textSecondary': textSecondary,
+      'isBlackwall': isBlackwall,
+      'isContrast': isContrast,
     };
   }
 
@@ -102,9 +153,20 @@ class OverlaySnapshot {
       title: (map['title'] as String?) ?? 'GL1TCH PLAYER',
       artist: (map['artist'] as String?) ?? '',
       playing: map['playing'] == true,
-      position: Duration(milliseconds: (map['positionMs'] as num?)?.toInt() ?? 0),
-      duration: Duration(milliseconds: (map['durationMs'] as num?)?.toInt() ?? 0),
+      position:
+          Duration(milliseconds: (map['positionMs'] as num?)?.toInt() ?? 0),
+      duration:
+          Duration(milliseconds: (map['durationMs'] as num?)?.toInt() ?? 0),
       artworkPath: map['artworkPath'] as String?,
+      expanded: map['expanded'] == true,
+      isFavorite: map['isFavorite'] == true,
+      accentCyan: (map['accentCyan'] as num?)?.toInt() ?? 0xFF56B8B0,
+      accentPink: (map['accentPink'] as num?)?.toInt() ?? 0xFFD698A8,
+      bgOverlay: (map['bgOverlay'] as num?)?.toInt() ?? 0xFF14171C,
+      textPrimary: (map['textPrimary'] as num?)?.toInt() ?? 0xFFE6EAF0,
+      textSecondary: (map['textSecondary'] as num?)?.toInt() ?? 0xFF8E96A4,
+      isBlackwall: map['isBlackwall'] == true,
+      isContrast: map['isContrast'] == true,
     );
   }
 }
@@ -135,11 +197,18 @@ abstract final class OverlayBridge {
     ui.IsolateNameServer.lookupPortByName(mainPortName)?.send(action.wire);
   }
 
+  static Stream<Map<dynamic, dynamic>>? _incomingStream;
+
   /// App -> overlay payloads, seen from inside the overlay isolate.
+  ///
+  /// `SystemAlertWindow.overlayListener` uses a single-subscription controller,
+  /// so exposing a cached broadcast stream prevents `Bad state: Stream has
+  /// already been listened to` if the widget remounts in a reused engine.
   static Stream<Map<dynamic, dynamic>> incoming() {
-    return SystemAlertWindow.overlayListener.where(
-      (dynamic event) => event is Map,
-    ).cast<Map<dynamic, dynamic>>();
+    return _incomingStream ??= SystemAlertWindow.overlayListener
+        .where((dynamic event) => event is Map)
+        .cast<Map<dynamic, dynamic>>()
+        .asBroadcastStream();
   }
 }
 
@@ -164,17 +233,47 @@ enum OverlayStatus {
 /// (permission denied, window blocked by the OEM, service refused to start) so
 /// playback and the media notification keep working without it.
 abstract final class OverlayService {
+  /// Bounded dimensions in dp for the top Dynamic Island pill and expanded card.
+  ///
+  /// Passing `WRAP_CONTENT` / `MATCH_PARENT` to `system_alert_window` causes
+  /// `FlutterView` inside `WindowServiceNew.java` to expand across the full
+  /// display height and intercept all touches on HyperOS.
+  static const int compactWidthDp = 184;
+  static const int compactHeightDp = 38;
+  static const int expandedWidthDp = 344;
+  static const int expandedHeightDp = 158;
+
   static final StreamController<OverlayAction> _actions =
       StreamController<OverlayAction>.broadcast();
+
+  static const MethodChannel _appLauncherChannel =
+      MethodChannel('glitch_player/app_launcher');
+
+  static Future<void> bringAppToFront() async {
+    if (!isSupported) return;
+    try {
+      await _appLauncherChannel.invokeMethod<bool>('bringToFront');
+    } catch (error) {
+      overlayLog('bringAppToFront failed: $error');
+    }
+  }
 
   static ReceivePort? _mainPort;
   static StreamSubscription<dynamic>? _portSubscription;
   static bool _visible = false;
+  static bool _expanded = false;
+  static bool _permissionRequestInFlight = false;
 
   /// Overlay actions coming from the floating window.
   static Stream<OverlayAction> get actions => _actions.stream;
 
   static bool get isVisible => _visible;
+
+  static bool get isExpanded => _expanded;
+
+  /// `true` while the app is sending the user into Android Settings to grant
+  /// the overlay permission, so lifecycle hooks do not auto-spawn the overlay.
+  static bool get isPermissionRequestInFlight => _permissionRequestInFlight;
 
   /// `SystemAlertWindow` only has an Android implementation; on Windows/Linux
   /// the plugin would throw `MissingPluginException`.
@@ -197,7 +296,10 @@ abstract final class OverlayService {
       final OverlayAction? action = OverlayAction.fromWire(message);
       if (action == null) return;
       overlayLog('action from window: ${action.wire}');
-      if (action == OverlayAction.close) _visible = false;
+      if (action == OverlayAction.close) {
+        _visible = false;
+        _expanded = false;
+      }
       if (!_actions.isClosed) _actions.add(action);
     });
   }
@@ -240,33 +342,40 @@ abstract final class OverlayService {
     }
 
     overlayLog('permission request: opening ACTION_MANAGE_OVERLAY_PERMISSION');
+    _permissionRequestInFlight = true;
     try {
-      // Resolves once the user comes back from the settings screen.
-      await SystemAlertWindow.requestPermissions(
-        prefMode: SystemWindowPrefMode.OVERLAY,
-      );
-    } catch (error) {
-      overlayLog('permission request threw: $error');
-      return false;
-    }
-
-    // The permission screen can also be closed without granting anything, so
-    // re-check a few times before giving up. Never throws, never blocks long.
-    for (int attempt = 0; attempt < 12; attempt++) {
-      if (await checkOverlayPermission()) {
-        overlayLog('permission request: granted after ${attempt + 1} poll(s)');
-        return true;
+      try {
+        // Resolves once the user comes back from the settings screen.
+        await SystemAlertWindow.requestPermissions(
+          prefMode: SystemWindowPrefMode.OVERLAY,
+        );
+      } catch (error) {
+        overlayLog('permission request threw: $error');
+        return false;
       }
-      await Future<void>.delayed(const Duration(milliseconds: 250));
+
+      // The permission screen can also be closed without granting anything, so
+      // re-check a few times before giving up. Never throws, never blocks long.
+      for (int attempt = 0; attempt < 12; attempt++) {
+        if (await checkOverlayPermission()) {
+          overlayLog('permission request: granted after ${attempt + 1} poll(s)');
+          return true;
+        }
+        await Future<void>.delayed(const Duration(milliseconds: 250));
+      }
+      overlayLog('permission request: still denied (user closed the screen?)');
+      return false;
+    } finally {
+      _permissionRequestInFlight = false;
     }
-    overlayLog('permission request: still denied (user closed the screen?)');
-    return false;
   }
 
   /// Text shown in the app when the overlay is unavailable.
   static const String hyperOsPermissionHint =
-      'Для работы оверлея на Xiaomi/Poco необходимо также включить '
-      '"Автозапуск" и "Отображение поверх других окон" в настройках приложения';
+      'Основное безопасное управление — системная шторка уведомлений Android. '
+      'Для работы оверлея на Xiaomi/Poco включите «Автозапуск» и '
+      '«Отображение поверх других окон» в настройках приложения; если HyperOS '
+      'блокирует касания или не показывает окно, оставьте оверлей выключенным в настройках.';
 
   /// Shows the window (or refreshes it when it is already up).
   ///
@@ -286,20 +395,27 @@ abstract final class OverlayService {
 
     try {
       if (_visible) {
-        await push(snapshot);
+        await push(snapshot.copyWith(expanded: _expanded));
         return true;
       }
 
-      overlayLog('show: starting WindowServiceNew (${snapshot.title})');
+      _expanded = false;
+      overlayLog('show: starting top island (${snapshot.title})');
+      // In system_alert_window (WindowServiceNew.java), WRAP_CONTENT on a
+      // FlutterView expands to full display height and blocks all touches on
+      // HyperOS. Use strict bounded dp dimensions at TOP gravity and pass both
+      // FLAG_NOT_FOCUSABLE and FLAG_NOT_TOUCH_MODAL so outside touches always
+      // pass through to underlying apps and the OS.
       final bool? shown = await SystemAlertWindow.showSystemWindow(
-        gravity: SystemWindowGravity.BOTTOM,
-        width: saw.Constants.MATCH_PARENT,
-        height: saw.Constants.WRAP_CONTENT,
+        gravity: SystemWindowGravity.TOP,
+        width: compactWidthDp,
+        height: compactHeightDp,
         notificationTitle: 'GL1TCH PLAYER',
         notificationBody: 'Overlay controls active',
         prefMode: SystemWindowPrefMode.OVERLAY,
         layoutParamFlags: const <SystemWindowFlags>[
           SystemWindowFlags.FLAG_NOT_FOCUSABLE,
+          SystemWindowFlags.FLAG_NOT_TOUCH_MODAL,
         ],
       );
       if (shown != true) {
@@ -307,12 +423,13 @@ abstract final class OverlayService {
         // OEM revoked the permission between the check and the call.
         overlayLog('show: platform refused to start the window');
         _visible = false;
+        _expanded = false;
         return false;
       }
 
-      overlayLog('show: window service started');
+      overlayLog('show: window service started (compact)');
       _visible = true;
-      await push(snapshot);
+      await push(snapshot.copyWith(expanded: false));
       return true;
     } catch (error, stackTrace) {
       // Android 12+ throws ForegroundServiceStartNotAllowedException when the
@@ -325,8 +442,35 @@ abstract final class OverlayService {
         maxFrames: 8,
       );
       _visible = false;
+      _expanded = false;
       return false;
     }
+  }
+
+  /// Toggles the top Dynamic Island between its compact pill and expanded card.
+  static Future<void> setExpanded(
+    bool expanded,
+    OverlaySnapshot snapshot,
+  ) async {
+    if (!_visible || !isSupported) return;
+    _expanded = expanded;
+    try {
+      await SystemAlertWindow.updateSystemWindow(
+        gravity: SystemWindowGravity.TOP,
+        width: expanded ? expandedWidthDp : compactWidthDp,
+        height: expanded ? expandedHeightDp : compactHeightDp,
+        notificationTitle: 'GL1TCH PLAYER',
+        notificationBody: 'Overlay controls active',
+        prefMode: SystemWindowPrefMode.OVERLAY,
+        layoutParamFlags: const <SystemWindowFlags>[
+          SystemWindowFlags.FLAG_NOT_FOCUSABLE,
+          SystemWindowFlags.FLAG_NOT_TOUCH_MODAL,
+        ],
+      );
+    } catch (error) {
+      overlayLog('setExpanded($expanded) failed: $error');
+    }
+    await push(snapshot.copyWith(expanded: expanded));
   }
 
   /// Pushes a new state to the floating window.
@@ -364,6 +508,7 @@ abstract final class OverlayService {
       overlayLog('hide: close threw (ignored): $error');
     }
     _visible = false;
+    _expanded = false;
     return true;
   }
 
@@ -378,6 +523,8 @@ abstract final class OverlayService {
   @visibleForTesting
   static Future<void> resetForTest() async {
     _visible = false;
+    _expanded = false;
+    _permissionRequestInFlight = false;
     await _portSubscription?.cancel();
     _portSubscription = null;
     if (_mainPort != null) {
@@ -402,15 +549,13 @@ class OverlayController {
       ValueNotifier<OverlayStatus>(OverlayStatus.unsupported);
 
   AudioPlayerHandler? _player;
+  VoidCallback? onOpenPlayer;
   StreamSubscription<OverlayAction>? _actionSubscription;
   String? _artworkPath;
   int? _artworkSongId;
+  int? _lastSongId;
+  bool? _lastPlaying;
   DateTime _lastPush = DateTime.fromMillisecondsSinceEpoch(0);
-
-  /// `true` when the window was raised by the lifecycle hook because the app
-  /// went to the background. A manual toggle never sets it, so returning to the
-  /// app does not close a window the user opened on purpose.
-  bool _autoShown = false;
 
   /// `true` while an automatic show is in flight; the `hidden` and `paused`
   /// transitions arrive one after another and both try to raise the window.
@@ -428,6 +573,8 @@ class OverlayController {
 
     _player?.removeListener(_handlePlayerChanged);
     _player = player..addListener(_handlePlayerChanged);
+    AppSettings.instance.removeListener(_handleSettingsChanged);
+    AppSettings.instance.addListener(_handleSettingsChanged);
 
     if (!OverlayService.isSupported) {
       overlayLog('controller: overlay unsupported on this platform');
@@ -450,18 +597,15 @@ class OverlayController {
 
   /// Drives the floating window from the app lifecycle.
   ///
-  /// The island exists for *background* playback: it goes up when the app
-  /// leaves the foreground with music playing and goes away when the app comes
-  /// back. `hidden` is handled on purpose — on Android it is delivered before
-  /// `paused`, and starting the overlay foreground service is far more likely
-  /// to be accepted while the activity has not been fully stopped yet.
+  /// The top Dynamic Island is strictly a background/minimized surface: it
+  /// appears when the app leaves the foreground mid-playback and always hides
+  /// when the user returns to the app or closes it.
   Future<void> handleLifecycle(AppLifecycleState state) async {
     overlayLog('lifecycle -> ${state.name}');
     switch (state) {
       case AppLifecycleState.resumed:
-        if (_autoShown) {
-          _autoShown = false;
-          overlayLog('lifecycle: app is back, closing the automatic window');
+        if (OverlayService.isVisible) {
+          overlayLog('lifecycle: app resumed, hiding floating island');
           await hide();
         }
       case AppLifecycleState.inactive:
@@ -472,13 +616,16 @@ class OverlayController {
       case AppLifecycleState.paused:
         await _showForBackground();
       case AppLifecycleState.detached:
-        _autoShown = false;
         await hide();
     }
   }
 
   /// Raises the window when the app is leaving the foreground mid-playback.
   Future<void> _showForBackground() async {
+    if (OverlayService.isPermissionRequestInFlight) {
+      overlayLog('auto-show: skipped, permission request in flight');
+      return;
+    }
     if (_autoShowInFlight) return;
     if (!OverlayService.isSupported) return;
     if (!AppSettings.instance.overlayAutoShow) {
@@ -504,11 +651,13 @@ class OverlayController {
 
     _autoShowInFlight = true;
     try {
-      final bool shown = await OverlayService.show(await _snapshot());
+      final bool shown =
+          await OverlayService.show(await _snapshot(expanded: false));
       overlayLog('auto-show: window shown=$shown');
       if (shown) {
-        _autoShown = true;
         _lastPush = DateTime.now();
+        _lastSongId = player.currentSong?.id;
+        _lastPlaying = player.isPlaying;
         status.value = OverlayStatus.visible;
       } else {
         // Android 12+ may refuse the foreground service once the app is fully
@@ -534,6 +683,28 @@ class OverlayController {
         unawaited(player.next());
       case OverlayAction.previous:
         unawaited(player.previous());
+      case OverlayAction.expand:
+        await OverlayService.setExpanded(true, await _snapshot(expanded: true));
+      case OverlayAction.collapse:
+        await OverlayService.setExpanded(
+          false,
+          await _snapshot(expanded: false),
+        );
+      case OverlayAction.favorite:
+        final Song? song = player.currentSong;
+        if (song != null) {
+          try {
+            await DbHelper.instance.toggleFavorite(song);
+          } catch (error) {
+            overlayLog('favorite toggle failed: $error');
+          }
+          _lastPush = DateTime.now();
+          await _push();
+        }
+      case OverlayAction.openPlayer:
+        await hide();
+        await OverlayService.bringAppToFront();
+        onOpenPlayer?.call();
       case OverlayAction.close:
         status.value = OverlayStatus.hidden;
     }
@@ -549,7 +720,6 @@ class OverlayController {
       return false;
     }
     if (OverlayService.isVisible) {
-      _autoShown = false;
       await OverlayService.hide();
       status.value = OverlayStatus.hidden;
       return false;
@@ -561,27 +731,46 @@ class OverlayController {
       return false;
     }
 
-    final OverlaySnapshot snapshot = await _snapshot();
+    final OverlaySnapshot snapshot = await _snapshot(expanded: false);
     final bool shown = await OverlayService.show(snapshot);
     status.value = shown ? OverlayStatus.visible : OverlayStatus.permissionMissing;
-    _autoShown = false;
-    if (shown) _lastPush = DateTime.now();
+    if (shown) {
+      _lastPush = DateTime.now();
+      _lastSongId = _player?.currentSong?.id;
+      _lastPlaying = _player?.isPlaying;
+    }
     return shown;
   }
 
   Future<void> hide() async {
-    _autoShown = false;
     await OverlayService.hide();
     status.value = OverlayStatus.hidden;
   }
 
+  void _handleSettingsChanged() {
+    if (!OverlayService.isVisible) return;
+    _lastPush = DateTime.now();
+    unawaited(_push());
+  }
+
   void _handlePlayerChanged() {
     if (!OverlayService.isVisible) return;
-    // Position events arrive ~20 times a second; the floating window only needs
-    // a few updates per second to feel live.
+    final AudioPlayerHandler? player = _player;
+    final int? songId = player?.currentSong?.id;
+    final bool? playing = player?.isPlaying;
+    final bool stateChanged =
+        songId != _lastSongId || playing != _lastPlaying;
+
+    // Position events arrive ~20 times a second; throttle routine ticks while
+    // flushing track or play/pause transitions immediately.
     final DateTime now = DateTime.now();
-    if (now.difference(_lastPush) < const Duration(milliseconds: 400)) return;
+    if (!stateChanged &&
+        now.difference(_lastPush) < const Duration(milliseconds: 400)) {
+      return;
+    }
     _lastPush = now;
+    _lastSongId = songId;
+    _lastPlaying = playing;
     unawaited(_push());
   }
 
@@ -590,11 +779,40 @@ class OverlayController {
     await OverlayService.push(await _snapshot());
   }
 
-  Future<OverlaySnapshot> _snapshot() async {
+  Future<OverlaySnapshot> _snapshot({bool? expanded}) async {
+    final AppSettings settings = AppSettings.instance;
+    final AppThemeVariant variant = AppThemeVariant
+        .values[settings.themeIndex % AppThemeVariant.values.length];
+    final NeonColors palette = AppTheme.colorsFor(
+      variant,
+      intensity: settings.themeIntensity,
+    );
+    final bool isContrast = palette.isContrast;
+
     final AudioPlayerHandler? player = _player;
-    if (player == null) return const OverlaySnapshot();
+    if (player == null) {
+      return OverlaySnapshot(
+        expanded: expanded ?? OverlayService.isExpanded,
+        accentCyan: palette.accentCyan.toARGB32(),
+        accentPink: palette.accentPink.toARGB32(),
+        bgOverlay: palette.bgOverlay.toARGB32(),
+        textPrimary: palette.textPrimary.toARGB32(),
+        textSecondary: palette.textSecondary.toARGB32(),
+        isBlackwall: palette.isBlackwall,
+        isContrast: isContrast,
+      );
+    }
 
     final Song? song = player.currentSong;
+    bool isFavorite = false;
+    if (song != null) {
+      try {
+        isFavorite = await DbHelper.instance.isFavorite(song);
+      } catch (_) {
+        isFavorite = false;
+      }
+    }
+
     return OverlaySnapshot(
       title: song?.title ?? 'GL1TCH PLAYER',
       artist: song?.artist ?? '',
@@ -602,6 +820,15 @@ class OverlayController {
       position: player.position,
       duration: player.duration,
       artworkPath: await _artworkPathFor(song),
+      expanded: expanded ?? OverlayService.isExpanded,
+      isFavorite: isFavorite,
+      accentCyan: palette.accentCyan.toARGB32(),
+      accentPink: palette.accentPink.toARGB32(),
+      bgOverlay: palette.bgOverlay.toARGB32(),
+      textPrimary: palette.textPrimary.toARGB32(),
+      textSecondary: palette.textSecondary.toARGB32(),
+      isBlackwall: palette.isBlackwall,
+      isContrast: isContrast,
     );
   }
 
@@ -626,11 +853,13 @@ class OverlayController {
     }
   }
 
-  /// Drops the player listener, e.g. when the app widget is torn down.
+  /// Drops listeners, e.g. when the app widget is torn down.
   void detach() {
     _player?.removeListener(_handlePlayerChanged);
     _player = null;
-    _autoShown = false;
+    AppSettings.instance.removeListener(_handleSettingsChanged);
+    _lastSongId = null;
+    _lastPlaying = null;
   }
 
   void dispose() {

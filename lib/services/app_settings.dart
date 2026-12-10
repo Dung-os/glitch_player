@@ -5,6 +5,18 @@ import 'package:shared_preferences/shared_preferences.dart';
 /// always present; these four are optional.
 enum NotificationButton { previous, next, shuffle, repeat }
 
+/// Audio equalizer presets applied to libmpv via its `af` filter property.
+enum EqualizerPreset { flat, bass, vocal }
+
+/// Monospace font families selectable in settings.
+enum AppFontPreset { shareTechMono, jetBrainsMono, firaCode, systemMono }
+
+/// Cover art sizing presets for the player screen.
+enum CoverSizePreset { compact, medium, large }
+
+/// Neon accent intensity preset for the UI and floating island.
+enum ThemeIntensity { soft, contrast }
+
 /// Persistent user preferences shared by the settings screen, the media session
 /// and the library scanner.
 ///
@@ -17,8 +29,10 @@ class AppSettings extends ChangeNotifier {
 
   static final AppSettings instance = AppSettings._();
 
-  static const int crossfadeMinSeconds = 1;
-  static const int crossfadeMaxSeconds = 12;
+  static const int crossfadeMinSeconds = 0;
+  static const int crossfadeMaxSeconds = 5;
+  static const double uiOpacityMin = 0.4;
+  static const double uiOpacityMax = 1.0;
 
   static const Set<NotificationButton> defaultNotificationButtons =
       <NotificationButton>{
@@ -29,9 +43,14 @@ class AppSettings extends ChangeNotifier {
   };
 
   static const String _kThemeIndex = 'settings.theme_index';
+  static const String _kThemeIntensity = 'settings.theme_intensity';
   static const String _kCrossfadeEnabled = 'settings.crossfade_enabled';
   static const String _kCrossfadeSeconds = 'settings.crossfade_seconds';
   static const String _kGaplessEnabled = 'settings.gapless_enabled';
+  static const String _kEqualizerPreset = 'settings.equalizer_preset';
+  static const String _kUiOpacity = 'settings.ui_opacity';
+  static const String _kFontPreset = 'settings.font_preset';
+  static const String _kCoverSize = 'settings.cover_size';
   static const String _kDownloadDirectory = 'settings.download_directory';
   static const String _kLibraryDirectory = 'settings.library_directory';
   static const String _kNotificationButtons = 'settings.notification_buttons';
@@ -41,9 +60,14 @@ class AppSettings extends ChangeNotifier {
   Future<void>? _loading;
 
   int _themeIndex = 0;
+  ThemeIntensity _themeIntensity = ThemeIntensity.soft;
   bool _crossfadeEnabled = true;
-  int _crossfadeSeconds = 4;
+  int _crossfadeSeconds = 2;
   bool _gaplessEnabled = true;
+  EqualizerPreset _equalizerPreset = EqualizerPreset.flat;
+  double _uiOpacity = 0.85;
+  AppFontPreset _fontPreset = AppFontPreset.shareTechMono;
+  CoverSizePreset _coverSize = CoverSizePreset.medium;
   String? _downloadDirectory;
   String? _libraryDirectory;
   Set<NotificationButton> _notificationButtons =
@@ -59,10 +83,31 @@ class AppSettings extends ChangeNotifier {
     try {
       final SharedPreferences prefs = await SharedPreferences.getInstance();
       _themeIndex = prefs.getInt(_kThemeIndex) ?? _themeIndex;
+      _themeIntensity = _decodeEnum<ThemeIntensity>(
+        prefs.getString(_kThemeIntensity),
+        ThemeIntensity.values,
+        _themeIntensity,
+      );
       _crossfadeEnabled = prefs.getBool(_kCrossfadeEnabled) ?? _crossfadeEnabled;
       _crossfadeSeconds =
           _clampCrossfade(prefs.getInt(_kCrossfadeSeconds) ?? _crossfadeSeconds);
       _gaplessEnabled = prefs.getBool(_kGaplessEnabled) ?? _gaplessEnabled;
+      _equalizerPreset = _decodeEnum<EqualizerPreset>(
+        prefs.getString(_kEqualizerPreset),
+        EqualizerPreset.values,
+        _equalizerPreset,
+      );
+      _uiOpacity = _clampOpacity(prefs.getDouble(_kUiOpacity) ?? _uiOpacity);
+      _fontPreset = _decodeEnum<AppFontPreset>(
+        prefs.getString(_kFontPreset),
+        AppFontPreset.values,
+        _fontPreset,
+      );
+      _coverSize = _decodeEnum<CoverSizePreset>(
+        prefs.getString(_kCoverSize),
+        CoverSizePreset.values,
+        _coverSize,
+      );
       _downloadDirectory = _orNull(prefs.getString(_kDownloadDirectory));
       _libraryDirectory = _orNull(prefs.getString(_kLibraryDirectory));
       _overlayAutoShow = prefs.getBool(_kOverlayAutoShow) ?? _overlayAutoShow;
@@ -85,12 +130,49 @@ class AppSettings extends ChangeNotifier {
 
   int get themeIndex => _themeIndex;
 
+  ThemeIntensity get themeIntensity => _themeIntensity;
+
+  double get uiOpacity => _uiOpacity;
+
+  AppFontPreset get fontPreset => _fontPreset;
+
+  CoverSizePreset get coverSize => _coverSize;
+
   Future<void> setThemeIndex(int index) async {
     final int clamped = index < 0 ? 0 : index;
     if (_themeIndex == clamped) return;
     _themeIndex = clamped;
     notifyListeners();
     await _prefs?.setInt(_kThemeIndex, clamped);
+  }
+
+  Future<void> setThemeIntensity(ThemeIntensity value) async {
+    if (_themeIntensity == value) return;
+    _themeIntensity = value;
+    notifyListeners();
+    await _prefs?.setString(_kThemeIntensity, value.name);
+  }
+
+  Future<void> setUiOpacity(double value) async {
+    final double clamped = _clampOpacity(value);
+    if (_uiOpacity == clamped) return;
+    _uiOpacity = clamped;
+    notifyListeners();
+    await _prefs?.setDouble(_kUiOpacity, clamped);
+  }
+
+  Future<void> setFontPreset(AppFontPreset value) async {
+    if (_fontPreset == value) return;
+    _fontPreset = value;
+    notifyListeners();
+    await _prefs?.setString(_kFontPreset, value.name);
+  }
+
+  Future<void> setCoverSize(CoverSizePreset value) async {
+    if (_coverSize == value) return;
+    _coverSize = value;
+    notifyListeners();
+    await _prefs?.setString(_kCoverSize, value.name);
   }
 
   // --- АУДИО ---
@@ -100,6 +182,8 @@ class AppSettings extends ChangeNotifier {
   int get crossfadeSeconds => _crossfadeSeconds;
 
   bool get gaplessEnabled => _gaplessEnabled;
+
+  EqualizerPreset get equalizerPreset => _equalizerPreset;
 
   Future<void> setCrossfadeEnabled(bool value) async {
     if (_crossfadeEnabled == value) return;
@@ -121,6 +205,13 @@ class AppSettings extends ChangeNotifier {
     _gaplessEnabled = value;
     notifyListeners();
     await _prefs?.setBool(_kGaplessEnabled, value);
+  }
+
+  Future<void> setEqualizerPreset(EqualizerPreset value) async {
+    if (_equalizerPreset == value) return;
+    _equalizerPreset = value;
+    notifyListeners();
+    await _prefs?.setString(_kEqualizerPreset, value.name);
   }
 
   // --- БИБЛИОТЕКА ---
@@ -179,9 +270,14 @@ class AppSettings extends ChangeNotifier {
   /// Restores every setting to its factory value (the reset button in settings).
   Future<void> resetToDefaults() async {
     _themeIndex = 0;
+    _themeIntensity = ThemeIntensity.soft;
     _crossfadeEnabled = true;
-    _crossfadeSeconds = 4;
+    _crossfadeSeconds = 2;
     _gaplessEnabled = true;
+    _equalizerPreset = EqualizerPreset.flat;
+    _uiOpacity = 0.85;
+    _fontPreset = AppFontPreset.shareTechMono;
+    _coverSize = CoverSizePreset.medium;
     _downloadDirectory = null;
     _libraryDirectory = null;
     _notificationButtons = Set<NotificationButton>.of(defaultNotificationButtons);
@@ -192,9 +288,14 @@ class AppSettings extends ChangeNotifier {
     if (prefs == null) return;
     for (final String key in <String>[
       _kThemeIndex,
+      _kThemeIntensity,
       _kCrossfadeEnabled,
       _kCrossfadeSeconds,
       _kGaplessEnabled,
+      _kEqualizerPreset,
+      _kUiOpacity,
+      _kFontPreset,
+      _kCoverSize,
       _kDownloadDirectory,
       _kLibraryDirectory,
       _kNotificationButtons,
@@ -208,6 +309,24 @@ class AppSettings extends ChangeNotifier {
     if (seconds < crossfadeMinSeconds) return crossfadeMinSeconds;
     if (seconds > crossfadeMaxSeconds) return crossfadeMaxSeconds;
     return seconds;
+  }
+
+  double _clampOpacity(double value) {
+    if (value < uiOpacityMin) return uiOpacityMin;
+    if (value > uiOpacityMax) return uiOpacityMax;
+    return value;
+  }
+
+  static T _decodeEnum<T extends Enum>(
+    String? raw,
+    List<T> values,
+    T fallback,
+  ) {
+    if (raw == null || raw.isEmpty) return fallback;
+    for (final T value in values) {
+      if (value.name == raw) return value;
+    }
+    return fallback;
   }
 
   Future<void> _writeNullable(String key, String? value) async {

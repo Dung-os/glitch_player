@@ -24,6 +24,11 @@ abstract final class ArtworkService {
     return _cache.putIfAbsent(songId, () => _load(songId));
   }
 
+  /// Drops all cached cover-art futures so subsequent lookups re-query storage.
+  static void clearCache() {
+    _cache.clear();
+  }
+
   static Future<Uint8List?> _load(int songId) async {
     try {
       return await _query.queryArtwork(

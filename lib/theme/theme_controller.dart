@@ -12,15 +12,20 @@ import 'app_theme.dart';
 class ThemeController extends ChangeNotifier {
   ThemeController() {
     _variant = _variantFor(AppSettings.instance.themeIndex);
+    _intensity = AppSettings.instance.themeIntensity;
     AppSettings.instance.addListener(_handleSettingsChanged);
   }
 
   AppThemeVariant _variant = AppThemeVariant.dark;
+  ThemeIntensity _intensity = ThemeIntensity.soft;
   int _transitionId = 0;
 
   AppThemeVariant get variant => _variant;
 
-  ThemeData get themeData => AppTheme.forVariant(_variant);
+  ThemeData get themeData => AppTheme.forVariant(
+    _variant,
+    intensity: AppSettings.instance.themeIntensity,
+  );
 
   /// Increments on every real theme change; the glitch overlay watches it.
   int get transitionId => _transitionId;
@@ -52,10 +57,19 @@ class ThemeController extends ChangeNotifier {
   }
 
   void _handleSettingsChanged() {
-    // The theme can also be changed from outside this controller (settings
-    // screen reset, future shortcuts); keep both in sync without a loop, since
-    // selectTheme writes the same index back and setThemeIndex ignores no-ops.
-    restoreTheme(AppSettings.instance.themeIndex);
+    // The theme or its intensity can also be changed from outside this
+    // controller (settings screen, reset, shortcuts); keep both in sync
+    // without a loop, since selectTheme writes the same index back and
+    // setThemeIndex ignores no-ops.
+    final bool intensityChanged =
+        _intensity != AppSettings.instance.themeIntensity;
+    _intensity = AppSettings.instance.themeIntensity;
+    final AppThemeVariant next = _variantFor(AppSettings.instance.themeIndex);
+    if (_variant != next) {
+      restoreTheme(AppSettings.instance.themeIndex);
+    } else if (intensityChanged) {
+      notifyListeners();
+    }
   }
 
   static AppThemeVariant _variantFor(int index) {

@@ -98,17 +98,96 @@ class _HomeScreenState extends State<HomeScreen> {
   }
 
   void _openPlayerScreen() {
-    Navigator.of(context).push(
-      MaterialPageRoute(builder: (_) => PlayerScreen(player: widget.player)),
-    );
+    Navigator.of(context)
+        .push(
+          MaterialPageRoute(
+            builder: (_) => PlayerScreen(player: widget.player),
+          ),
+        )
+        .then((_) => _refreshFavorites());
   }
 
   void _openSettings() {
-    Navigator.of(context).push(
-      MaterialPageRoute(
-        builder: (_) => SettingsScreen(themeController: widget.themeController),
-      ),
-    );
+    Navigator.of(context)
+        .push(
+          MaterialPageRoute(
+            builder: (_) => SettingsScreen(
+              themeController: widget.themeController,
+              onIncrementalScan: _runIncrementalScan,
+              onCacheCleared: _handleCacheCleared,
+            ),
+          ),
+        )
+        .then((_) {
+          if (!mounted || _usesSystemMediaStore) return;
+          final String? configured = AppSettings.instance.libraryDirectory;
+          if (configured != null && configured != _libraryPath) {
+            setState(() {
+              _libraryPath = configured;
+              _isLoading = true;
+            });
+            unawaited(_loadDesktopLibrary());
+          }
+        });
+  }
+
+  Future<String> _runIncrementalScan() async {
+    if (!_usesSystemMediaStore) {
+      final String? configured = AppSettings.instance.libraryDirectory;
+      final String? root = configured ??
+          _libraryPath ??
+          (await DesktopLibraryService.defaultDirectory())?.path;
+      if (root == null) {
+        return 'ПАПКА БИБЛИОТЕКИ НЕ ВЫБРАНА';
+      }
+      final String scope = LibraryCacheService.desktopScope(root);
+      final LibraryCache cached = await LibraryCacheService.read(scope);
+      final DesktopScanResult result = await DesktopLibraryService.scanWithCache(
+        root,
+        previousCache: cached.files,
+      );
+      await LibraryCacheService.writeSongs(
+        scope,
+        result.songs,
+        files: result.cache,
+      );
+      if (mounted) {
+        setState(() {
+          _songs = result.songs;
+          _albums = _groupAlbums(result.songs);
+          _artists = _groupArtists(result.songs);
+          _libraryPath = root;
+          _hasPermission = true;
+          _isLoading = false;
+        });
+      }
+      return 'ТРЕКОВ: ${result.songs.length} (КЭШ: ${result.reusedCount}, НОВЫХ: ${result.parsedCount})';
+    }
+
+    if (!_hasPermission) {
+      await _requestPermissions();
+      if (!_hasPermission) {
+        return 'НЕТ ДОСТУПА К МЕДИАТЕКЕ';
+      }
+    }
+    await _loadData();
+    return 'МЕДИАТЕКА ОБНОВЛЕНА: ${_songs.length} ТРЕКОВ';
+  }
+
+  void _handleCacheCleared() {
+    if (!mounted) return;
+    if (_usesSystemMediaStore) {
+      if (_hasPermission) {
+        setState(() => _isLoading = true);
+        unawaited(_loadData());
+      }
+      return;
+    }
+    setState(() {
+      _libraryPath = AppSettings.instance.libraryDirectory ?? _libraryPath;
+      _isLoading = true;
+    });
+    unawaited(_loadDesktopLibrary());
   }
 
   Future<void> _init() async {
@@ -171,6 +250,21 @@ class _HomeScreenState extends State<HomeScreen> {
         break;
       }
     }
+
+    // Android 13+ requires runtime POST_NOTIFICATIONS for the media shade.
+    // Never let its grant/deny status affect `_hasPermission` for the library.
+    try {
+      final notificationStatus = await Permission.notification.status;
+      if (!notificationStatus.isGranted) {
+        final requested = await Permission.notification.request();
+        if (requested.isGranted) {
+          widget.player.refreshMediaSession();
+        }
+      }
+    } catch (error) {
+      debugPrint('[HOME] notification permission request failed: $error');
+    }
+
     if (!mounted) return;
     setState(() {
       _hasPermission = granted;
@@ -390,7 +484,7 @@ class _HomeScreenState extends State<HomeScreen> {
       body: Stack(
         fit: StackFit.expand,
         children: [
-          const AtmosphereBackground(),
+          const AtmosphereBackground(showGrid: false, subtle: true),
           SafeArea(
             child: Column(
               children: [
@@ -530,7 +624,10 @@ class _HomeScreenState extends State<HomeScreen> {
           ),
           Align(
             alignment: Alignment.bottomCenter,
-            child: MiniPlayer(player: widget.player),
+            child: MiniPlayer(
+              player: widget.player,
+              onPlayerClosed: _refreshFavorites,
+            ),
           ),
         ],
       ),
@@ -576,11 +673,11 @@ class _HomeScreenState extends State<HomeScreen> {
         padding: EdgeInsets.only(top: 4, bottom: bottomPadding),
         itemCount: displaySongs.length,
         separatorBuilder: (_, __) => Divider(
-          height: 18,
-          thickness: 1.5,
+          height: 1,
+          thickness: 1,
           indent: 20,
           endIndent: 20,
-          color: colors.accentCyan.withValues(alpha: 0.2),
+          color: colors.hairline,
         ),
         itemBuilder: (context, index) {
           final song = displaySongs[index];
@@ -613,11 +710,11 @@ class _HomeScreenState extends State<HomeScreen> {
         padding: EdgeInsets.only(top: 4, bottom: bottomPadding),
         itemCount: _favoriteSongs.length,
         separatorBuilder: (_, __) => Divider(
-          height: 18,
-          thickness: 1.5,
+          height: 1,
+          thickness: 1,
           indent: 20,
           endIndent: 20,
-          color: colors.accentCyan.withValues(alpha: 0.2),
+          color: colors.hairline,
         ),
         itemBuilder: (context, index) {
           final Song song = _favoriteSongs[index];
@@ -680,29 +777,75 @@ class _HomeScreenState extends State<HomeScreen> {
   }
 
   Widget _buildSongTile(Song song, int index, bool isPlaying, NeonColors colors, List<Song> currentPlaylist) {
+    final double opacity = AppSettings.instance.uiOpacity;
     return Material(
       color: Colors.transparent,
       child: InkWell(
         onTap: () => _playSong(index, currentPlaylist),
         child: Padding(
-          padding: const EdgeInsets.fromLTRB(20, 9, 20, 9),
+          padding: const EdgeInsets.fromLTRB(20, 11, 16, 11),
           child: Row(
             children: [
-              SizedBox(width: 22, child: Text((index + 1).toString().padLeft(2, '0'), style: AppType.mono(size: 9, color: isPlaying ? colors.accentCyan : colors.accentPink.withValues(alpha: 0.4)))),
+              SizedBox(
+                width: 26,
+                child: Text(
+                  (index + 1).toString().padLeft(2, '0'),
+                  style: AppType.mono(
+                    size: 10.5,
+                    color: isPlaying
+                        ? colors.accentCyan
+                        : colors.accentPink.withValues(alpha: 0.55),
+                  ),
+                ),
+              ),
               const SizedBox(width: 8),
               Container(
-                width: 46, height: 46,
-                decoration: BoxDecoration(border: Border.all(color: isPlaying ? colors.accentCyan : colors.hairline), color: colors.bgOverlay.withValues(alpha: 0.5)),
-                child: Center(child: Text(colors.isBlackwall ? '壁' : '音', style: AppType.pixel(size: 20, color: isPlaying ? colors.accentCyan : colors.accentPink.withValues(alpha: 0.6)))),
+                width: 46,
+                height: 46,
+                decoration: BoxDecoration(
+                  border: Border.all(
+                    color: isPlaying ? colors.accentCyan : colors.hairline,
+                  ),
+                  color: colors.bgOverlay.withValues(alpha: 0.45 * opacity),
+                ),
+                child: Center(
+                  child: Text(
+                    colors.isBlackwall ? '壁' : '音',
+                    style: AppType.pixel(
+                      size: 20,
+                      color: isPlaying
+                          ? colors.accentCyan
+                          : colors.accentPink.withValues(alpha: 0.65),
+                    ),
+                  ),
+                ),
               ),
               const SizedBox(width: 13),
               Expanded(
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Text(song.title, maxLines: 1, overflow: TextOverflow.ellipsis, style: AppType.mono(size: 13, color: isPlaying ? colors.accentCyan : colors.textPrimary)),
-                    const SizedBox(height: 4),
-                    Text('${song.artist.toUpperCase()} // ${song.album.toUpperCase()}', maxLines: 1, overflow: TextOverflow.ellipsis, style: AppType.mono(size: 8, color: isPlaying ? colors.accentPink : colors.textSecondary)),
+                    Text(
+                      song.title,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: AppType.mono(
+                        size: 14.5,
+                        height: 1.35,
+                        color: isPlaying ? colors.accentCyan : colors.textPrimary,
+                      ),
+                    ),
+                    const SizedBox(height: 3),
+                    Text(
+                      '${song.artist.toUpperCase()} // ${song.album.toUpperCase()}',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: AppType.mono(
+                        size: 10.5,
+                        height: 1.35,
+                        color: isPlaying ? colors.accentPink : colors.textSecondary,
+                      ),
+                    ),
                   ],
                 ),
               ),
@@ -796,11 +939,11 @@ class _HomeScreenState extends State<HomeScreen> {
       leading: Icon(Icons.album, color: colors.accentCyan),
       title: Text(
         album.name,
-        style: AppType.mono(size: 13, color: colors.textPrimary),
+        style: AppType.mono(size: 14.5, height: 1.35, color: colors.textPrimary),
       ),
       subtitle: Text(
         '${album.trackCount} TRACKS',
-        style: AppType.mono(size: 8, color: colors.textSecondary),
+        style: AppType.mono(size: 10.5, height: 1.35, color: colors.textSecondary),
       ),
       onTap: () {
         setState(() {
@@ -817,11 +960,11 @@ class _HomeScreenState extends State<HomeScreen> {
       leading: Icon(Icons.person, color: colors.accentPink),
       title: Text(
         artist.name,
-        style: AppType.mono(size: 13, color: colors.textPrimary),
+        style: AppType.mono(size: 14.5, height: 1.35, color: colors.textPrimary),
       ),
       subtitle: Text(
         '${artist.albumCount} ALBUMS / ${artist.trackCount} TRACKS',
-        style: AppType.mono(size: 8, color: colors.textSecondary),
+        style: AppType.mono(size: 10.5, height: 1.35, color: colors.textSecondary),
       ),
       onTap: () {
         setState(() {

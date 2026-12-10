@@ -13,6 +13,7 @@ class TerminalIconButton extends StatelessWidget {
     this.prominent = false,
     this.size = 44,
     this.iconSize = 22,
+    this.activeColor,
     this.inactiveColor,
   });
 
@@ -23,6 +24,7 @@ class TerminalIconButton extends StatelessWidget {
   final bool prominent;
   final double size;
   final double iconSize;
+  final Color? activeColor;
   final Color? inactiveColor;
 
   bool get _enabled => onPressed != null;
@@ -30,41 +32,54 @@ class TerminalIconButton extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final NeonColors colors = context.neonColors;
+    final Color resolvedActive = activeColor ?? colors.accentCyan;
     final Color resolvedInactive = inactiveColor ?? colors.accentPink;
+    final bool contrast = colors.isContrast;
 
     final Color iconColor = !_enabled
         ? colors.textSecondary.withValues(alpha: 0.35)
         : prominent
-        ? (active ? colors.onAccent : colors.accentCyan)
+        ? (active ? colors.onAccent : resolvedActive)
         : (active
-              ? colors.accentCyan
+              ? resolvedActive
               : resolvedInactive.withValues(alpha: 0.85));
 
     final Color background = !_enabled
         ? Colors.transparent
         : prominent
         ? (active
-              ? colors.accentCyan
-              : colors.accentCyan.withValues(alpha: 0.07))
+              ? resolvedActive
+              : resolvedActive.withValues(alpha: contrast ? 0.14 : 0.07))
         : (active
-              ? colors.accentCyan.withValues(alpha: 0.1)
+              ? resolvedActive.withValues(alpha: contrast ? 0.18 : 0.1)
               : colors.bgOverlay.withValues(alpha: 0.52));
 
     final Color borderColor = !_enabled
         ? colors.textPrimary.withValues(alpha: 0.07)
         : prominent
-        ? colors.accentCyan.withValues(alpha: active ? 0.95 : 0.5)
+        ? resolvedActive.withValues(alpha: active ? 0.95 : (contrast ? 0.8 : 0.5))
         : active
-        ? colors.accentCyan.withValues(alpha: 0.9)
-        : resolvedInactive.withValues(alpha: 0.3);
+        ? resolvedActive.withValues(alpha: 0.9)
+        : resolvedInactive.withValues(alpha: contrast ? 0.45 : 0.3);
 
     final List<BoxShadow> glow = _enabled && (active || prominent)
         ? <BoxShadow>[
             BoxShadow(
-              color: colors.accentCyan.withValues(alpha: active ? 0.3 : 0.16),
-              blurRadius: prominent ? 24 : 14,
-              spreadRadius: 1,
+              color: resolvedActive.withValues(
+                alpha: active
+                    ? (contrast ? 0.46 : 0.3)
+                    : (contrast ? 0.28 : 0.16),
+              ),
+              blurRadius: prominent ? (contrast ? 30 : 24) : (contrast ? 18 : 14),
+              spreadRadius: contrast && prominent ? 2 : 1,
             ),
+            if (contrast && prominent)
+              BoxShadow(
+                color: colors.accentPink.withValues(alpha: active ? 0.26 : 0.14),
+                blurRadius: 24,
+                spreadRadius: 1,
+                offset: const Offset(2, 2),
+              ),
           ]
         : const <BoxShadow>[];
 
@@ -86,7 +101,7 @@ class TerminalIconButton extends StatelessWidget {
               padding: EdgeInsets.zero,
               backgroundColor: background,
               foregroundColor: iconColor,
-              overlayColor: colors.accentCyan.withValues(alpha: 0.08),
+              overlayColor: resolvedActive.withValues(alpha: 0.08),
               shape: RoundedRectangleBorder(
                 borderRadius: BorderRadius.zero,
                 side: BorderSide(
@@ -104,7 +119,7 @@ class TerminalIconButton extends StatelessWidget {
               shadows: _enabled && (active || prominent)
                   ? <Shadow>[
                       Shadow(
-                        color: colors.accentCyan.withValues(alpha: 0.7),
+                        color: resolvedActive.withValues(alpha: 0.7),
                         blurRadius: 10,
                       ),
                     ]

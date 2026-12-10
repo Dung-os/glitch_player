@@ -130,20 +130,36 @@ class _GlitchCoverState extends State<GlitchCover>
   @override
   Widget build(BuildContext context) {
     final NeonColors colors = context.neonColors;
+    final bool contrast = colors.isContrast;
 
     return Container(
       decoration: BoxDecoration(
         border: Border.all(
-          color: colors.accentCyan.withValues(alpha: 0.4),
+          color: colors.accentCyan.withValues(alpha: contrast ? 0.75 : 0.4),
           width: 2,
         ),
-        boxShadow: [
-          BoxShadow(
-            color: colors.accentCyan.withValues(alpha: 0.15),
-            blurRadius: 20,
-            spreadRadius: 2,
-          ),
-        ],
+        boxShadow: contrast
+            ? <BoxShadow>[
+                BoxShadow(
+                  color: colors.accentCyan.withValues(alpha: 0.34),
+                  blurRadius: 24,
+                  spreadRadius: 2,
+                  offset: const Offset(-2, -2),
+                ),
+                BoxShadow(
+                  color: colors.accentPink.withValues(alpha: 0.28),
+                  blurRadius: 26,
+                  spreadRadius: 1,
+                  offset: const Offset(3, 3),
+                ),
+              ]
+            : <BoxShadow>[
+                BoxShadow(
+                  color: colors.accentCyan.withValues(alpha: 0.15),
+                  blurRadius: 20,
+                  spreadRadius: 2,
+                ),
+              ],
       ),
       child: ClipRect(
         child: Stack(

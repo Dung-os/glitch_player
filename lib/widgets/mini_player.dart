@@ -1,55 +1,74 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
+
+import '../screens/player_screen.dart';
+import '../services/app_settings.dart';
 import '../services/audio_player_handler.dart';
 import '../theme/app_theme.dart';
-import '../screens/player_screen.dart';
+import 'terminal_button.dart';
 
 class MiniPlayer extends StatelessWidget {
   final AudioPlayerHandler player;
+  final VoidCallback? onPlayerClosed;
 
-  const MiniPlayer({super.key, required this.player});
+  const MiniPlayer({
+    super.key,
+    required this.player,
+    this.onPlayerClosed,
+  });
 
   @override
   Widget build(BuildContext context) {
-    final colors = context.neonColors;
+    final NeonColors colors = context.neonColors;
+    final double opacity = AppSettings.instance.uiOpacity;
 
     return AnimatedBuilder(
       animation: player,
-      builder: (context, _) {
+      builder: (BuildContext context, Widget? _) {
         if (!player.hasTrack) return const SizedBox.shrink();
-        
+
         final song = player.currentSong;
 
         return GestureDetector(
           onTap: () {
-            Navigator.of(context).push(
-              MaterialPageRoute(builder: (_) => PlayerScreen(player: player)),
-            );
+            Navigator.of(context)
+                .push(
+                  MaterialPageRoute(
+                    builder: (_) => PlayerScreen(player: player),
+                  ),
+                )
+                .then((_) => onPlayerClosed?.call());
           },
           child: Container(
             height: 68,
             decoration: BoxDecoration(
-              color: colors.bgOverlay,
+              color: colors.bgOverlay.withValues(alpha: opacity),
               border: Border(
-                top: BorderSide(color: colors.accentCyan.withValues(alpha: 0.4), width: 1),
+                top: BorderSide(
+                  color: colors.accentCyan.withValues(alpha: 0.28),
+                  width: 1,
+                ),
               ),
-              boxShadow: [
+              boxShadow: <BoxShadow>[
                 BoxShadow(
-                  color: colors.accentCyan.withValues(alpha: 0.1),
-                  blurRadius: 10,
+                  color: colors.accentCyan.withValues(alpha: 0.06),
+                  blurRadius: 8,
                   offset: const Offset(0, -2),
                 ),
               ],
             ),
             child: Row(
-              children: [
-                // 1. Обложка-заглушка
+              children: <Widget>[
                 Container(
-                  width: 48,
-                  height: 48,
+                  width: 46,
+                  height: 46,
                   margin: const EdgeInsets.only(left: 12, right: 12),
                   decoration: BoxDecoration(
-                    border: Border.all(color: colors.accentCyan.withValues(alpha: 0.5)),
-                    color: colors.bgOverlay,
+                    border: Border.all(
+                      color: colors.accentCyan.withValues(alpha: 0.38),
+                    ),
+                    color: colors.bgOverlay.withValues(alpha: 0.7 * opacity),
                   ),
                   child: Center(
                     child: Text(
@@ -58,90 +77,89 @@ class MiniPlayer extends StatelessWidget {
                     ),
                   ),
                 ),
-                
-                // 2. Информация о треке
                 Expanded(
                   child: Column(
                     mainAxisAlignment: MainAxisAlignment.center,
                     crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
+                    children: <Widget>[
                       Text(
                         song?.title ?? 'UNKNOWN',
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
-                        style: AppType.mono(size: 12, color: colors.textPrimary),
+                        style: AppType.mono(
+                          size: 13,
+                          height: 1.25,
+                          color: colors.textPrimary,
+                        ),
                       ),
                       const SizedBox(height: 2),
                       Text(
                         song?.artist.toUpperCase() ?? 'UNKNOWN',
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
-                        style: AppType.mono(size: 8, color: colors.textSecondary),
+                        style: AppType.mono(
+                          size: 9.5,
+                          height: 1.25,
+                          color: colors.textSecondary,
+                        ),
                       ),
                     ],
                   ),
                 ),
-                
-                // 3. Кнопки управления
+                const SizedBox(width: 6),
                 Row(
                   mainAxisSize: MainAxisSize.min,
-                  children: [
-                    // Shuffle
-                    _miniIconButton(
-                      context: context,
+                  children: <Widget>[
+                    TerminalIconButton(
                       icon: Icons.shuffle,
-                      isActive: player.isShuffleEnabled,
-                      onPressed: () => player.toggleShuffleMode(),
+                      tooltip: 'Shuffle',
+                      size: 28,
+                      iconSize: 16,
+                      active: player.isShuffleEnabled,
+                      inactiveColor: colors.textSecondary,
+                      onPressed: player.toggleShuffleMode,
                     ),
-                    // Previous
-                    _miniIconButton(
-                      context: context,
+                    const SizedBox(width: 4),
+                    TerminalIconButton(
                       icon: Icons.skip_previous,
-                      isActive: false,
-                      onPressed: () => player.previous(),
+                      tooltip: 'Previous',
+                      size: 28,
+                      iconSize: 17,
+                      inactiveColor: colors.textSecondary,
+                      onPressed: () => unawaited(player.previous()),
                     ),
-                    // Play/Pause (акцентная)
-                    Container(
-                      margin: const EdgeInsets.symmetric(horizontal: 2),
-                      decoration: BoxDecoration(
-                        shape: BoxShape.circle,
-                        border: Border.all(color: colors.accentCyan.withValues(alpha: 0.6)),
-                        boxShadow: [
-                          BoxShadow(
-                            color: colors.accentCyan.withValues(alpha: 0.2),
-                            blurRadius: 8,
-                          )
-                        ]
-                      ),
-                      child: IconButton(
-                        icon: Icon(
-                          player.isPlaying ? Icons.pause : Icons.play_arrow,
-                          color: colors.accentCyan,
-                        ),
-                        iconSize: 26,
-                        visualDensity: VisualDensity.compact,
-                        padding: const EdgeInsets.all(4),
-                        constraints: const BoxConstraints(),
-                        onPressed: () => player.togglePlay(),
-                      ),
+                    const SizedBox(width: 4),
+                    TerminalIconButton(
+                      icon: player.isPlaying ? Icons.pause : Icons.play_arrow,
+                      tooltip: player.isPlaying ? 'Pause' : 'Play',
+                      size: 36,
+                      iconSize: 21,
+                      prominent: true,
+                      active: player.isPlaying,
+                      onPressed: () => unawaited(player.togglePlay()),
                     ),
-                    // Next
-                    _miniIconButton(
-                      context: context,
+                    const SizedBox(width: 4),
+                    TerminalIconButton(
                       icon: Icons.skip_next,
-                      isActive: false,
-                      onPressed: () => player.next(),
+                      tooltip: 'Next',
+                      size: 28,
+                      iconSize: 17,
+                      inactiveColor: colors.textSecondary,
+                      onPressed: () => unawaited(player.next()),
                     ),
-                    // Repeat
-                    _miniIconButton(
-                      context: context,
+                    const SizedBox(width: 4),
+                    TerminalIconButton(
                       icon: player.repeatMode == AudioRepeatMode.one
                           ? Icons.repeat_one
                           : Icons.repeat,
-                      isActive: player.isRepeatEnabled,
-                      onPressed: () => player.cycleRepeatMode(),
+                      tooltip: 'Repeat',
+                      size: 28,
+                      iconSize: 16,
+                      active: player.isRepeatEnabled,
+                      inactiveColor: colors.textSecondary,
+                      onPressed: player.cycleRepeatMode,
                     ),
-                    const SizedBox(width: 4),
+                    const SizedBox(width: 10),
                   ],
                 ),
               ],
@@ -149,24 +167,6 @@ class MiniPlayer extends StatelessWidget {
           ),
         );
       },
-    );
-  }
-
-  Widget _miniIconButton({
-    required BuildContext context,
-    required IconData icon,
-    required bool isActive,
-    required VoidCallback onPressed,
-  }) {
-    final colors = context.neonColors;
-    return IconButton(
-      icon: Icon(icon),
-      iconSize: 22,
-      color: isActive ? colors.accentCyan : colors.textSecondary.withValues(alpha: 0.6),
-      visualDensity: VisualDensity.compact,
-      padding: EdgeInsets.zero,
-      constraints: const BoxConstraints(minWidth: 32, minHeight: 32),
-      onPressed: onPressed,
     );
   }
 }

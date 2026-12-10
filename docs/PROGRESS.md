@@ -5,7 +5,7 @@
 
 - Рабочая директория: `C:\Users\Stanislav\Desktop\VSproject\glitch_player`
 - Flutter 3.47.5 stable / Dart 3.13.4
-- Ветка: `main`, последний коммит — `29c177f Feat: advanced media notification, smooth lyrics, auto versioning`
+- Ветка: `main`, бэкап-коммит — `da00b7e` (тег `backup-pre-hyperos-2026-12-08`)
 - Версия в `pubspec.yaml`: `1.0.0+1` (номер сборки бампает `build_release.ps1`)
 
 ---
@@ -101,7 +101,65 @@
 
 ---
 
-## 2. Последние изменения — итерация 2026-12-07 (Stage 1)
+## 2. Последние изменения — итерация 2026-12-11 (Stage 3: Dynamic Island, Audio Focus / шторка, режимы тем, редизайн Player & Playlists)
+
+Переработка островка в верхний Dynamic Island, починка системной шторки на Android 14/HyperOS через `audio_session`, добавление двух режимов тем (Мягкие / Контрастные) и редизайн экранов трека и плейлистов по итогам тестирования на Poco F6 Pro.
+
+### Новые файлы
+| Файл | Что это |
+|---|---|
+| `test/overlay_widget_test.dart` | Тесты wire-команд `OverlayAction`, сериализации `OverlaySnapshot` (цвета темы + состояние) и рендера капсулы `184×38` и раскрытой карточки `344×158` без overflow |
+
+### Изменённые файлы
+| Файл | Ключевые изменения |
+|---|---|
+| `pubspec.yaml`, `lib/main.dart`, `lib/services/custom_audio_handler.dart`, `lib/services/audio_player_handler.dart`, `lib/screens/home_screen.dart` | Прямая зависимость `audio_session ^0.2.4`, запрос системного Audio Focus (`AudioSessionConfiguration.music()` + `setActive(true)`) на `play()`/`playAt()`, обработка отключения наушников (`becomingNoisy`) и прерываний; свежий канал шторки `com.example.glitch_player.audio.v2` с `androidNotificationOngoing: true` + `androidStopForegroundOnPause: true`; `MediaSessionDiagnostics`; `onTaskRemoved()` для гарантированного скрытия островка и остановки при полном закрытии приложения; `refreshMediaSession()` при выдаче `Permission.notification` |
+| `lib/services/overlay_service.dart`, `lib/widgets/overlay_widget.dart`, `android/app/src/main/kotlin/com/example/glitch_player/MainActivity.kt`, `android/app/src/main/AndroidManifest.xml` | Верхний Dynamic Island (`SystemWindowGravity.TOP`): авто-показ в компактной капсуле `184×38 dp` (мини-обложка + анимированный 4-полосный эквалайзер) → по тапу раскрытие через `updateSystemWindow` в карточку `344×158 dp` (неоновое свечение снизу, обложка, название/артист, Prev/Play-Pause/Next/Heart, прогресс-бар, свернуть/закрыть); по тапу на раскрытую карточку — разворот приложения через `MethodChannel('glitch_player/app_launcher')` и переход прямо на `PlayerScreen`; синхронизация с активной темой и режимом Soft/Contrast; авто-скрытие при возврате в приложение и при полном закрытии |
+| `lib/services/app_settings.dart`, `lib/theme/app_theme.dart`, `lib/theme/theme_controller.dart`, `lib/widgets/atmosphere.dart`, `lib/widgets/glitch_cover.dart`, `lib/widgets/terminal_button.dart` | Добавлен `ThemeIntensity { soft, contrast }`: 4 мягкие палитры + 4 агрессивные кислотно-неоновые палитры (`isContrast: true`) с усиленными бликами, сканлайнами, двойной тенью обложки и живым Blackwall (дышащая алая аура, 16 потоков падающих иероглифов со шлейфами и бегущая полоса энергии); `overlayAutoShow` по умолчанию `true` |
+| `README.md` | Полностью переработан под красивую витрину репозитория GitHub (ASCII-баннер, бейджи, подробное описание всех фич, Mermaid-диаграмма архитектуры, структура проекта, инструкции сборки и HyperOS) |
+| `lib/screens/settings_screen.dart` | Вкладка `[ ВНЕШНИЙ ВИД ]`: переключатель `РЕЖИМ ТЕМЫ` (`[ МЯГКИЕ ]` / `[ КОНТРАСТНЫЕ ]`); вкладка `[ СИСТЕМА ]`: живая диагностика шторки (`МЕДИА-СЕССИЯ`, `AUDIO FOCUS`, статус `POST_NOTIFICATIONS`, кнопки `[ РАЗРЕШИТЬ ]` и `[ НАСТРОЙКИ ОС ]`) |
+| `lib/screens/player_screen.dart` | Убрана ручная кнопка островка; чистая компоновка по мотивам Яндекс.Музыки в нашем киберпанк-стиле: компактная шапка со стрелкой вниз и кнопкой очереди справа, крупная обложка, строка метаданных с мини-глифом и `♥`, просторный ряд `Prev / PLAY / Next`, 3 сбалансированные кнопки-пилюли (`REPEAT`, `LYRICS`, `SHUFFLE`) и нижняя плашка `NEXT // ...` для перехода в `QueueScreen` |
+| `lib/screens/playlists_screen.dart` | Разделённые кнопки действий (`СОЗДАТЬ` и `ЯНДЕКС.МУЗЫКА`), верхний блок быстрых коллекций (`♥ ИЗБРАННОЕ` + `⚡ UP NEXT`), переработанные карточки плейлистов с быстрой кнопкой Play (с сохранением фильтра `path.isNotEmpty`), обновлённый empty state; исправлены 2 прежних warning/info `use_build_context_synchronously` |
+| `test/app_settings_test.dart`, `test/theme_controller_test.dart` | Покрыты `ThemeIntensity` и все 4 контрастные палитры |
+
+### Проверки
+- `dart analyze`: **0 ошибок**, **0 новых предупреждений** (прежних warning/info в нетронутых файлах осталось 5).
+- `flutter test`: **18/18 тестов проходят** (`app_settings_test`, `lyrics_service_test`, `overlay_widget_test`, `theme_controller_test`, `widget_test`).
+- `flutter build apk --debug`: собрался — `build\app\outputs\flutter-apk\app-debug.apk`.
+
+---
+
+## 2a. Итерация 2026-12-08 (Stage 2: HyperOS-фиксы, мягкий UI, Up Next, EQ, Pie Chart)
+
+Исправление критических багов на реальном устройстве (Poco F6 Pro / HyperOS / Android 14+), смягчение неонового UI и расширение функциональности плеера. Перед изменениями создан бэкап-коммит `da00b7e` (`backup-pre-hyperos-2026-12-08`).
+
+### Новые файлы
+| Файл | Что это |
+|---|---|
+| `android/app/src/main/res/drawable/ic_stat_glitch.xml` | 24dp монохромная vector-иконка для системной шторки Android 13/14+ (замена adaptive `mipmap/ic_launcher`) |
+| `lib/screens/queue_screen.dart` | Экран умной очереди `[ UP NEXT ]` с drag-and-drop (`ReorderableListView.builder` + `onReorderItem`), переходом к треку и удалением из очереди |
+| `test/app_settings_test.dart` | Unit-тесты новых настроек (безопасный дефолт оверлея, клампинг crossfade 0–5 с и прозрачности 0.4–1.0, EQ/шрифт/обложка, сброс) |
+
+### Изменённые файлы
+| Файл | Ключевые изменения |
+|---|---|
+| `lib/services/overlay_service.dart`, `lib/widgets/overlay_widget.dart` | Строгие размеры окна `320×84 dp` (вместо `MATCH_PARENT × WRAP_CONTENT`), флаги `FLAG_NOT_FOCUSABLE` + `FLAG_NOT_TOUCH_MODAL`, защита `_permissionRequestInFlight` от авто-показа во время экрана настроек Android, мягкие цвета островка |
+| `lib/main.dart`, `lib/screens/home_screen.dart`, `lib/services/custom_audio_handler.dart`, `lib/services/audio_player_handler.dart` | Runtime-запрос `Permission.notification` на Android 13+ (не блокирующий доступ к медиатеке), иконка `drawable/ic_stat_glitch`, гарантированная публикация `mediaItem` + `playbackState(playing: true, ready)` и расширенный `systemActions`, `PlayerConfiguration`, `gapless-audio=yes/no`, эквалайзер через `libmpv` `af` (`Flat`/`Bass`/`Vocal`), `moveQueueItem` / `removeQueueItem` |
+| `lib/services/app_settings.dart` | Crossfade `0–5 с` (0 = выкл), `EqualizerPreset`, `AppFontPreset`, `CoverSizePreset`, `uiOpacity` (`0.4–1.0`), дефолт `overlayAutoShow = false` |
+| `lib/theme/app_theme.dart`, `lib/widgets/atmosphere.dart`, `test/theme_controller_test.dart` | Смягчённые пастельно-неоновые палитры всех 4 тем (`dark`, `crt`, `daycore`, `blackwall`), динамический выбор шрифта (`Share Tech Mono` / `JetBrains Mono` / `Fira Code` / `System Mono`), режим `subtle` для `AtmosphereBackground` и `ScanlineOverlay`, спокойный `_BlackwallWall` |
+| `lib/screens/home_screen.dart`, `lib/screens/player_screen.dart`, `lib/widgets/mini_player.dart` | Увеличены шрифт и интерлиньяж в списках (`14.5`/`10.5`, `height: 1.35`), синхронизация избранного при возврате из плеера, кнопки `[ UP NEXT ]` и `♥` в `PlayerScreen`, поддержка `coverSize` и `uiOpacity`, коллбэки инкрементального скана и очистки кэша |
+| `lib/screens/settings_screen.dart` | 4 вкладки (`[ АУДИО ]`, `[ ВНЕШНИЙ ВИД ]`, `[ БИБЛИОТЕКА ]`, `[ СИСТЕМА ]`): Crossfade 0–5 с, Gapless, EQ, 4 темы со свотчами, прозрачность, шрифт, размер обложки, инкрементальный скан и полная очистка кэша (`LibraryCacheService` + `ArtworkService`) |
+| `lib/services/db_helper.dart`, `lib/screens/analytics_screen.dart`, `lib/services/artwork_service.dart`, `pubspec.yaml` | Добавлена зависимость `fl_chart`, выборка `topArtists` в `getAnalytics()`, круговая диаграмма топ-артистов с легендой в `AnalyticsScreen` (убран лишний импорт `intl`), `ArtworkService.clearCache()` |
+
+### Проверки
+- `dart analyze`: **0 ошибок**, **0 новых предупреждений** (осталось 7 давних warning/info в нетронутых файлах).
+- `flutter test`: **13/13 тестов проходят** (`app_settings_test`, `lyrics_service_test`, `theme_controller_test`, `widget_test`).
+- `flutter build apk --debug`: собрался — `build\app\outputs\flutter-apk\app-debug.apk`.
+- Рекомендуется проверить на Poco F6 Pro (HyperOS): отображение системной шторки после выдачи разрешения на уведомления, отсутствие блокировки касаний при ручном включении оверлея 320×84, звучание пресетов EQ (`Bass`/`Vocal`/`Flat`) и плавность drag-and-drop в `Up Next`.
+
+---
+
+## 2a. Итерация 2026-12-07 (Stage 1)
 
 Настройки с персистом, избранное, индексы БД и инкрементальный скан библиотеки.
 
@@ -135,7 +193,7 @@
 
 ---
 
-## 2a. Итерация 2026-12-06 — оверлей, караоке, media_kit
+## 2b. Итерация 2026-12-06 — оверлей, караоке, media_kit
 
 **23 файла** (5 новых, 16 изменённых вручную, 2+ платформенных registrant'а перегенерированы `flutter pub get`).
 Итог: оверлей восстановлен с учётом ограничений Android/HyperOS, появилась караоке-подсветка,
@@ -276,7 +334,9 @@ pwsh ./build_release.ps1 -Target linux
 ---
 
 ## 6. Журнал итераций
-- **2026-12-08** — настройка проектной инфраструктуры агента: инициализированы `CodeGraph` (`--local-only`, 77 файлов / 1 228 узлов / 3 324 ребра), `ag-cache` (хуки в `.agents/hooks.json`) и `TokenZero` (zero-file stealth mode); в `.agents/agents/` развёрнуты 6 проектных субагентов (4 из `agents-united` + 2 доменных под `glitch_player`), обновлён `docs/PROGRESS.md`. Код приложения не изменялся.
+- **2026-12-11 (Stage 3)** — подключён `audio_session 0.2.4` (Audio Focus + `becomingNoisy`/прерывания) и обновлён канал шторки (`audio.v2`, `androidNotificationOngoing: true`) + `onTaskRemoved()` и диагностика в Настройках; пересобран верхний Dynamic Island (`184×38` капсула ↔ `344×158` карточка с живой синхронизацией темы и авто-скрытием); добавлены 2 режима тем (**Мягкие / Контрастные** с неоновыми бликами); переработаны `PlayerScreen` (без кнопки островка, компоновка в стиле Яндекс.Музыки) и `PlaylistsScreen` (быстрые коллекции + разделённые действия + Play на карточке). `dart analyze` — 0 ошибок, `flutter test` — 18/18, `flutter build apk --debug` — успешно.
+- **2026-12-08 (Stage 2)** — исправлены критические баги Poco F6 Pro / HyperOS (оверлей 320×84 dp + `FLAG_NOT_TOUCH_MODAL` + защита `_permissionRequestInFlight` + `overlayAutoShow = false`; шторка Android 14: runtime `Permission.notification`, монохромная `ic_stat_glitch.xml`, `mediaItem` + `playbackState(playing: true)` + `systemActions`), смягчены все 4 неоновые темы и фон, переработан `SettingsScreen` по вкладкам (Crossfade 0–5 с, Gapless, EQ `Flat/Bass/Vocal`, прозрачность, шрифт, размер обложки, инкрементальный скан, очистка кэша), добавлен экран очереди `QueueScreen` (drag-and-drop) и круговая диаграмма топ-артистов (`fl_chart`) в `AnalyticsScreen`. `dart analyze` — 0 ошибок, `flutter test` — 13/13, `flutter build apk --debug` — успешно.
+- **2026-12-08 (Infra)** — настройка проектной инфраструктуры агента: инициализированы `CodeGraph` (`--local-only`, 77 файлов / 1 228 узлов / 3 324 ребра), `ag-cache` (хуки в `.agents/hooks.json`) и `TokenZero` (zero-file stealth mode); в `.agents/agents/` развёрнуты 6 проектных субагентов (4 из `agents-united` + 2 доменных под `glitch_player`), обновлён `docs/PROGRESS.md`. Код приложения не изменялся.
 - **2026-12-07 (Stage 1)** — экран настроек с персистом (`AppSettings`), настройки аудио (кроссфейд-затухание,
   гэплесс через `gapless-audio`), настройка кнопок шторки, избранное с отдельной таблицей, индексы
   `play_history`/`playlist_songs`, кэш библиотеки и инкрементальный скан десктопа, папки загрузок и

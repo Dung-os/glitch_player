@@ -2,8 +2,9 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:audio_service/audio_service.dart';
+import 'package:audio_session/audio_session.dart';
 import 'package:flutter/animation.dart' show Curves;
-import 'package:flutter/foundation.dart' show debugPrint;
+import 'package:flutter/foundation.dart' show debugPrint, kIsWeb;
 import 'package:media_kit/media_kit.dart';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
@@ -11,6 +12,14 @@ import 'package:path_provider/path_provider.dart';
 import '../models/song_model.dart';
 import 'app_settings.dart';
 import 'artwork_service.dart';
+import 'overlay_service.dart';
+
+/// Runtime diagnostics for the platform media session and OS audio focus.
+abstract final class MediaSessionDiagnostics {
+  static bool initialized = false;
+  static String? lastError;
+  static bool audioFocusActive = false;
+}
 
 /// Repeat behaviour of the queue.
 enum AudioRepeatMode { off, all, one }
@@ -87,6 +96,7 @@ class CustomAudioHandler extends BaseAudioHandler {
     ]);
     _syncVolume(_volume);
     _applyGapless();
+    _applyEqualizer();
     AppSettings.instance.addListener(_handleSettingsChanged);
   }
 
@@ -99,7 +109,12 @@ class CustomAudioHandler extends BaseAudioHandler {
 
   Player _createPlayer() {
     MediaKit.ensureInitialized();
-    return Player();
+    return Player(
+      configuration: const PlayerConfiguration(
+        title: 'GL1TCH PLAYER',
+        bufferSize: 32 * 1024 * 1024,
+      ),
+    );
   }
 
   final List<StreamSubscription<dynamic>> _subscriptions =
@@ -119,6 +134,17 @@ class CustomAudioHandler extends BaseAudioHandler {
   /// Multiplier applied on top of [_volume] while the crossfade tail is running.
   /// `1.0` means "no fade"; the user's volume is never overwritten by it.
   double _fadeMultiplier = 1.0;
+
+  /// Multiplier applied during transient OS audio focus ducking.
+  double _duckMultiplier = 1.0;
+
+  AudioSession? _audioSession;
+  Future<AudioSession?>? _audioSessionInit;
+  bool _resumeAfterInterruption = false;
+  bool _ducked = false;
+
+  static bool get _supportsAudioSession =>
+      !kIsWeb && (Platform.isAndroid || Platform.isIOS);
 
   // --- exposed state --------------------------------------------------------
 
@@ -177,6 +203,76 @@ class CustomAudioHandler extends BaseAudioHandler {
     _broadcastState();
   }
 
+  /// Reorders an item in the active queue using Flutter `ReorderableListView`
+  /// `onReorder(oldIndex, newIndex)` semantics.
+  Future<void> moveQueueItem(int oldIndex, int newIndex) async {
+    if (oldIndex < 0 || oldIndex >= _songs.length) return;
+    if (newIndex < 0 || newIndex > _songs.length) return;
+
+    final int target = oldIndex < newIndex ? newIndex - 1 : newIndex;
+    if (oldIndex == target) return;
+
+    final Song moved = _songs.removeAt(oldIndex);
+    _songs.insert(target, moved);
+
+    if (_currentIndex == oldIndex) {
+      _currentIndex = target;
+    } else if (oldIndex < _currentIndex && target >= _currentIndex) {
+      _currentIndex -= 1;
+    } else if (oldIndex > _currentIndex && target <= _currentIndex) {
+      _currentIndex += 1;
+    }
+
+    if (hasTrack) {
+      await _player.move(oldIndex, newIndex);
+    }
+
+    queue.add(_songs.map(_toMediaItem).toList(growable: false));
+    _broadcastState();
+  }
+
+  /// Removes the track at [index] from the active queue.
+  @override
+  Future<void> removeQueueItemAt(int index) async {
+    if (index < 0 || index >= _songs.length) return;
+
+    if (_songs.length == 1) {
+      await stop();
+      _songs.clear();
+      _currentIndex = -1;
+      queue.add(const <MediaItem>[]);
+      _broadcastState();
+      return;
+    }
+
+    final bool removingCurrent = index == _currentIndex;
+    final bool wasPlaying = playing;
+    _songs.removeAt(index);
+
+    if (index < _currentIndex) {
+      _currentIndex -= 1;
+    } else if (removingCurrent && _currentIndex >= _songs.length) {
+      _currentIndex = _songs.length - 1;
+    }
+
+    if (hasTrack) {
+      await _player.remove(index);
+    }
+
+    queue.add(_songs.map(_toMediaItem).toList(growable: false));
+
+    if (removingCurrent) {
+      _releaseFade();
+      _broadcastMediaItem();
+      if (wasPlaying && _currentIndex >= 0) {
+        await playAt(_currentIndex);
+        return;
+      }
+    }
+
+    _broadcastState();
+  }
+
   /// Opens the queue at [index] and starts playback.
   Future<void> playAt(int index) async {
     if (index < 0 || index >= _songs.length) return;
@@ -184,6 +280,8 @@ class CustomAudioHandler extends BaseAudioHandler {
     _error = null;
     _currentIndex = index;
     _broadcastMediaItem();
+
+    await _activateAudioSession();
 
     try {
       final List<Media> medias = <Media>[
@@ -198,7 +296,7 @@ class CustomAudioHandler extends BaseAudioHandler {
       return;
     }
 
-    _broadcastState();
+    _broadcastState(forcePlaying: true);
   }
 
   // --- transport ------------------------------------------------------------
@@ -206,8 +304,12 @@ class CustomAudioHandler extends BaseAudioHandler {
   @override
   Future<void> play() async {
     if (!hasTrack) return;
+    if (mediaItem.value == null && currentSong != null) {
+      _broadcastMediaItem();
+    }
+    await _activateAudioSession();
     await _player.play();
-    _broadcastState();
+    _broadcastState(forcePlaying: true);
   }
 
   @override
@@ -218,8 +320,11 @@ class CustomAudioHandler extends BaseAudioHandler {
 
   Future<void> togglePlay() async {
     if (!hasTrack) return;
-    await _player.playOrPause();
-    _broadcastState();
+    if (playing) {
+      await pause();
+    } else {
+      await play();
+    }
   }
 
   @override
@@ -253,8 +358,32 @@ class CustomAudioHandler extends BaseAudioHandler {
 
   @override
   Future<void> stop() async {
+    _resumeAfterInterruption = false;
+    if (_ducked) {
+      _ducked = false;
+      _duckMultiplier = 1.0;
+      _applyVolume();
+    }
     await _player.stop();
+    await _deactivateAudioSession();
+    unawaited(OverlayService.hide());
     await super.stop();
+    _broadcastState();
+  }
+
+  @override
+  Future<void> onTaskRemoved() async {
+    await OverlayService.hide();
+    await stop();
+    await super.onTaskRemoved();
+  }
+
+  /// Re-publishes the current [MediaItem] and [PlaybackState] so Android 13/14
+  /// immediately shows/updates the media notification (e.g. after runtime
+  /// `POST_NOTIFICATIONS` permission is granted mid-session).
+  void refreshMediaSession() {
+    if (_disposed) return;
+    _broadcastMediaItem();
     _broadcastState();
   }
 
@@ -317,7 +446,8 @@ class CustomAudioHandler extends BaseAudioHandler {
 
   Future<void> setVolume(double volume) async {
     _volume = volume.clamp(0.0, 100.0);
-    final double target = (_volume * _fadeMultiplier).clamp(0.0, 100.0);
+    final double target =
+        (_volume * _fadeMultiplier * _duckMultiplier).clamp(0.0, 100.0);
     final double delta = (target - _player.state.volume).abs();
     if (delta > 30) {
       // libmpv's volume is a percentage; large jumps are applied over a few
@@ -352,20 +482,116 @@ class CustomAudioHandler extends BaseAudioHandler {
     unawaited(_player.setVolume(value));
   }
 
-  /// Effective engine volume: the user's level scaled by the crossfade ramp.
+  /// Effective engine volume: the user's level scaled by crossfade & ducking.
   void _applyVolume() {
-    _syncVolume((_volume * _fadeMultiplier).clamp(0.0, 100.0));
+    _syncVolume((_volume * _fadeMultiplier * _duckMultiplier).clamp(0.0, 100.0));
+  }
+
+  Future<AudioSession?> _ensureAudioSession() {
+    if (!_supportsAudioSession) return Future<AudioSession?>.value(null);
+    if (_audioSession != null) return Future<AudioSession?>.value(_audioSession);
+    return _audioSessionInit ??= _initAudioSession();
+  }
+
+  Future<AudioSession?> _initAudioSession() async {
+    try {
+      final AudioSession session = await AudioSession.instance;
+      await session.configure(const AudioSessionConfiguration.music());
+      _subscriptions.addAll(<StreamSubscription<dynamic>>[
+        session.becomingNoisyEventStream.listen((_) {
+          unawaited(pause());
+        }),
+        session.interruptionEventStream.listen(_handleAudioInterruption),
+      ]);
+      _audioSession = session;
+      return session;
+    } catch (error) {
+      debugPrint('[AUDIO] audio_session init failed: $error');
+      _audioSessionInit = null;
+      return null;
+    }
+  }
+
+  void _handleAudioInterruption(AudioInterruptionEvent event) {
+    if (event.begin) {
+      switch (event.type) {
+        case AudioInterruptionType.duck:
+          _ducked = true;
+          _duckMultiplier = 0.35;
+          _applyVolume();
+        case AudioInterruptionType.pause:
+        case AudioInterruptionType.unknown:
+          _resumeAfterInterruption = playing;
+          unawaited(pause());
+      }
+    } else {
+      if (_ducked) {
+        _ducked = false;
+        _duckMultiplier = 1.0;
+        _applyVolume();
+      }
+      if (event.type == AudioInterruptionType.unknown) {
+        _resumeAfterInterruption = false;
+      } else if (_resumeAfterInterruption) {
+        _resumeAfterInterruption = false;
+        unawaited(play());
+      }
+    }
+  }
+
+  Future<void> _activateAudioSession() async {
+    final AudioSession? session = await _ensureAudioSession();
+    if (session == null) return;
+    try {
+      final bool granted = await session.setActive(true);
+      MediaSessionDiagnostics.audioFocusActive = granted;
+    } catch (error) {
+      MediaSessionDiagnostics.audioFocusActive = false;
+      debugPrint('[AUDIO] audio_session setActive(true) failed: $error');
+    }
+  }
+
+  Future<void> _deactivateAudioSession() async {
+    final AudioSession? session = _audioSession;
+    MediaSessionDiagnostics.audioFocusActive = false;
+    if (session == null) return;
+    try {
+      await session.setActive(false);
+    } catch (error) {
+      debugPrint('[AUDIO] audio_session setActive(false) failed: $error');
+    }
   }
 
   void _handleSettingsChanged() {
     _applyGapless();
+    _applyEqualizer();
     // The notification layout follows the "шторка" switches, so the state has
     // to be republished for Android to rebuild it.
     _broadcastState();
   }
 
+  /// Applies the selected equalizer preset to libmpv via its `af` filter chain.
+  void _applyEqualizer() {
+    final PlatformPlayer? platform = _player.platform;
+    if (platform is! NativePlayer) return;
+    final String filter = switch (AppSettings.instance.equalizerPreset) {
+      EqualizerPreset.flat => '',
+      EqualizerPreset.bass =>
+        'lavfi=[equalizer=f=60:width_type=o:width=1.5:g=6,equalizer=f=150:width_type=o:width=1.5:g=4]',
+      EqualizerPreset.vocal =>
+        'lavfi=[equalizer=f=1000:width_type=o:width=1.5:g=4,equalizer=f=3000:width_type=o:width=1.5:g=5,equalizer=f=120:width_type=o:width=1.5:g=-2]',
+    };
+    unawaited(() async {
+      try {
+        await platform.setProperty('af', filter);
+      } catch (error) {
+        debugPrint('[AUDIO] equalizer property failed: $error');
+      }
+    }());
+  }
+
   /// libmpv concatenates playlist entries without gaps by default, which is what
-  /// the Gapless switch now controls: `weak` keeps the seamless behaviour,
+  /// the Gapless switch now controls: `yes` keeps the seamless behaviour,
   /// `no` restarts the pipe between files (a short hiccup, like classic players).
   void _applyGapless() {
     final PlatformPlayer? platform = _player.platform;
@@ -373,7 +599,7 @@ class CustomAudioHandler extends BaseAudioHandler {
     final bool enabled = AppSettings.instance.gaplessEnabled;
     unawaited(() async {
       try {
-        await platform.setProperty('gapless-audio', enabled ? 'weak' : 'no');
+        await platform.setProperty('gapless-audio', enabled ? 'yes' : 'no');
       } catch (error) {
         debugPrint('[AUDIO] gapless property failed: $error');
       }
@@ -392,6 +618,7 @@ class CustomAudioHandler extends BaseAudioHandler {
 
     final bool fading = playingNow &&
         settings.crossfadeEnabled &&
+        settings.crossfadeSeconds > 0 &&
         _repeatMode != AudioRepeatMode.one &&
         hasNext &&
         total > Duration.zero;
@@ -490,13 +717,16 @@ class CustomAudioHandler extends BaseAudioHandler {
     }
   }
 
-  void _broadcastState() {
+  void _broadcastState({bool forcePlaying = false}) {
     if (_disposed) return;
 
     final PlayerState state = _player.state;
+    final bool isPlaying = forcePlaying || state.playing;
     final AudioProcessingState processingState;
     if (_error != null) {
       processingState = AudioProcessingState.error;
+    } else if (forcePlaying) {
+      processingState = AudioProcessingState.ready;
     } else if (state.buffering) {
       processingState = AudioProcessingState.buffering;
     } else if (state.completed) {
@@ -507,17 +737,27 @@ class CustomAudioHandler extends BaseAudioHandler {
       processingState = AudioProcessingState.ready;
     }
 
-    final List<MediaControl> controls = _controlsFor(state.playing);
+    final List<MediaControl> controls = _controlsFor(isPlaying);
 
     playbackState.add(
       playbackState.value.copyWith(
         controls: controls,
-        systemActions: const <MediaAction>{MediaAction.seek},
+        systemActions: const <MediaAction>{
+          MediaAction.seek,
+          MediaAction.seekForward,
+          MediaAction.seekBackward,
+          MediaAction.play,
+          MediaAction.pause,
+          MediaAction.playPause,
+          MediaAction.skipToNext,
+          MediaAction.skipToPrevious,
+          MediaAction.stop,
+        },
         // Compact indices must stay inside `controls`, otherwise Android
         // throws while inflating the notification.
         androidCompactActionIndices: _compactIndices(controls),
         processingState: processingState,
-        playing: state.playing,
+        playing: isPlaying,
         updatePosition: state.position,
         bufferedPosition: state.buffer,
         speed: state.rate,
@@ -531,7 +771,7 @@ class CustomAudioHandler extends BaseAudioHandler {
     if (!_engineState.isClosed) {
       _engineState.add(
         AudioEngineState(
-          playing: state.playing,
+          playing: isPlaying,
           buffering: state.buffering,
           completed: state.completed,
           position: state.position,
@@ -591,6 +831,7 @@ class CustomAudioHandler extends BaseAudioHandler {
   /// Indices of the play-pause control plus its neighbours, clamped to the
   /// actual list because every optional button can be switched off.
   List<int> _compactIndices(List<MediaControl> controls) {
+    if (controls.isEmpty) return const <int>[];
     int playIndex = controls.indexWhere(
       (MediaControl control) =>
           control.action == MediaAction.play ||

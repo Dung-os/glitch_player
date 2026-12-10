@@ -225,6 +225,15 @@ class DbHelper {
       LIMIT 5
     ''', [startIso]);
 
+    final topArtists = await db.rawQuery('''
+      SELECT artist, COUNT(*) as play_count, SUM(duration_ms) as total_ms
+      FROM play_history
+      WHERE played_at >= ?
+      GROUP BY artist
+      ORDER BY total_ms DESC, play_count DESC
+      LIMIT 6
+    ''', [startIso]);
+
     final countResult = await db.rawQuery(
       'SELECT COUNT(*) as count FROM play_history WHERE played_at >= ?',
       [startIso],
@@ -235,6 +244,7 @@ class DbHelper {
       'totalMs': totalMs,
       'totalPlays': totalPlays,
       'topTracks': topTracks,
+      'topArtists': topArtists,
     };
   }
 

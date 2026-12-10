@@ -6,7 +6,7 @@
 - Рабочая директория: `C:\Users\Stanislav\Desktop\VSproject\glitch_player`
 - Flutter 3.47.5 stable / Dart 3.13.4
 - Ветка: `main`, бэкап-коммит — `da00b7e` (тег `backup-pre-hyperos-2026-12-08`)
-- Версия в `pubspec.yaml`: `1.0.0+1` (номер сборки бампает `build_release.ps1`)
+- Версия в `pubspec.yaml`: `1.1.0+1` (номер сборки бампает `build_release.ps1`)
 
 ---
 

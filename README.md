@@ -19,6 +19,20 @@
 Атмосферный кросс-платформенный музыкальный плеер на Flutter в эстетике **Cyberpunk / Dark Minimal / Retro-Terminal / Weirdcore**.  
 Работает на **Android** (MediaStore + системная шторка + верхний Dynamic Island) и на **Windows / Linux / macOS** (сканирование папок с собственным парсером ID3v2 / FLAC).
 
+### Скачать готовые сборки
+
+[![Download Android APK](https://img.shields.io/badge/Android-Скачать%20.APK-3DDC84?style=for-the-badge&logo=android&logoColor=white)](https://github.com/Dung-os/glitch_player/releases/latest/download/GlitchPlayer-Android.apk)
+[![Download Windows x64](https://img.shields.io/badge/Windows%20x64-Скачать%20.ZIP-0078D6?style=for-the-badge&logo=windows&logoColor=white)](https://github.com/Dung-os/glitch_player/releases/latest/download/GlitchPlayer-Windows-x64.zip)
+[![Download Linux x64](https://img.shields.io/badge/Linux%20x64-Скачать%20.TAR.GZ-FCC624?style=for-the-badge&logo=linux&logoColor=black)](https://github.com/Dung-os/glitch_player/releases/latest/download/GlitchPlayer-Linux-x64.tar.gz)
+
+| Платформа | Файл релиза | Как запустить |
+|---|---|---|
+| **Android** | [`GlitchPlayer-Android.apk`](https://github.com/Dung-os/glitch_player/releases/latest/download/GlitchPlayer-Android.apk) | Установите APK на телефон (Android 7.0+) |
+| **Windows (x64)** | [`GlitchPlayer-Windows-x64.zip`](https://github.com/Dung-os/glitch_player/releases/latest/download/GlitchPlayer-Windows-x64.zip) | Распакуйте архив и запустите `glitch_player.exe` |
+| **Linux (x64)** | [`GlitchPlayer-Linux-x64.tar.gz`](https://github.com/Dung-os/glitch_player/releases/latest/download/GlitchPlayer-Linux-x64.tar.gz) | Установите `mpv` / `libmpv`, распакуйте и запустите `./glitch_player` |
+
+[Все релизы и чейнджлоги →](https://github.com/Dung-os/glitch_player/releases/latest)
+
 </div>
 
 ---

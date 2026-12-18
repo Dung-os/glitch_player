@@ -94,6 +94,9 @@ class _FakeAudioPlayerHandler extends ChangeNotifier
   bool get canPlay => hasTrack;
 
   @override
+  Future<void> addToQueueNext(Song song) async {}
+
+  @override
   bool get isShuffleEnabled => false;
 
   @override

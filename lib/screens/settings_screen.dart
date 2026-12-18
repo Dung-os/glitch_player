@@ -17,9 +17,9 @@ import '../services/notification_art_service.dart';
 import '../services/overlay_service.dart';
 import '../theme/app_theme.dart';
 import '../theme/theme_controller.dart';
-import '../widgets/atmosphere.dart';
 import '../widgets/cyber_workshop_sheet.dart';
 import '../widgets/dsp_studio_sheet.dart';
+import '../widgets/global_backdrop.dart';
 import '../widgets/terminal_button.dart';
 
 /// `[ SETTINGS ]` — аудио, внешний вид, библиотека и системные параметры.
@@ -244,7 +244,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
       body: Stack(
         fit: StackFit.expand,
         children: <Widget>[
-          const AtmosphereBackground(showGrid: false, subtle: true),
+          const GlobalBackdrop(showGrid: false, subtle: true),
           SafeArea(
             child: AnimatedBuilder(
               animation: Listenable.merge(<Listenable>[

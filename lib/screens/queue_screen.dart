@@ -6,7 +6,7 @@ import '../models/song_model.dart';
 import '../services/app_settings.dart';
 import '../services/audio_player_handler.dart';
 import '../theme/app_theme.dart';
-import '../widgets/atmosphere.dart';
+import '../widgets/global_backdrop.dart';
 import '../widgets/terminal_button.dart';
 
 /// Smart "Up Next" queue editor with drag-to-reorder, jump-to-track and removal.
@@ -24,7 +24,7 @@ class QueueScreen extends StatelessWidget {
       body: Stack(
         fit: StackFit.expand,
         children: <Widget>[
-          const AtmosphereBackground(showGrid: false, subtle: true),
+          const GlobalBackdrop(showGrid: false, subtle: true),
           SafeArea(
             child: AnimatedBuilder(
               animation: player,

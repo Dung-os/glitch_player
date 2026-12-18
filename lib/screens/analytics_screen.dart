@@ -5,7 +5,7 @@ import '../models/smart_mix.dart';
 import '../services/app_settings.dart';
 import '../services/db_helper.dart';
 import '../theme/app_theme.dart';
-import '../widgets/atmosphere.dart';
+import '../widgets/global_backdrop.dart';
 import '../widgets/listener_level_card.dart';
 import '../widgets/terminal_button.dart';
 
@@ -87,7 +87,7 @@ class _AnalyticsScreenState extends State<AnalyticsScreen> {
       body: Stack(
         fit: StackFit.expand,
         children: <Widget>[
-          const AtmosphereBackground(showGrid: false, subtle: true),
+          const GlobalBackdrop(showGrid: false, subtle: true),
           SafeArea(
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,

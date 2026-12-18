@@ -14,6 +14,7 @@ import 'db_helper.dart';
 import 'dsp_filter_builder.dart';
 import 'dsp_settings_controller.dart';
 import 'notification_art_service.dart';
+import 'online_music_service.dart';
 import 'overlay_service.dart';
 
 /// Runtime diagnostics for the platform media session and OS audio focus.
@@ -90,7 +91,20 @@ class CustomAudioHandler extends BaseAudioHandler {
       _player.stream.playlist.listen(_handlePlaylistEvent),
       _player.stream.playing.listen((_) => _broadcastState()),
       _player.stream.buffering.listen((_) => _broadcastState()),
-      _player.stream.completed.listen((_) => _broadcastState()),
+      _player.stream.completed.listen((bool done) {
+        _broadcastState();
+        if (done &&
+            !_playlistLoaded &&
+            !_isSwitchingTrack &&
+            !_stopped &&
+            _songs.length > 1) {
+          if (_repeatMode == AudioRepeatMode.one) {
+            unawaited(playAt(_currentIndex));
+          } else if (hasNext || _repeatMode == AudioRepeatMode.all) {
+            unawaited(next());
+          }
+        }
+      }),
       _player.stream.duration.listen(_handleDurationEvent),
       _player.stream.playlistMode.listen((_) => _broadcastState()),
       _player.stream.position.listen(_handlePositionEvent),
@@ -282,8 +296,39 @@ class CustomAudioHandler extends BaseAudioHandler {
     _broadcastState();
   }
 
+  /// Inserts [song] right after the currently playing track (or starts a new
+  /// queue if empty). Used by library swipe gestures and track menus.
+  Future<void> addToQueueNext(Song song) async {
+    if (!song.isPlayable) return;
+    if (_songs.isEmpty) {
+      setQueue(<Song>[song]);
+      await playAt(0);
+      return;
+    }
+    final int insertIndex =
+        (_currentIndex >= 0 ? _currentIndex + 1 : _songs.length)
+            .clamp(0, _songs.length);
+    _songs.insert(insertIndex, song);
+    if (_playlistLoaded && !song.path.startsWith('stream://')) {
+      try {
+        final int oldLast = _player.state.playlist.medias.length;
+        await _player.add(Media(song.path));
+        if (insertIndex < oldLast) {
+          await _player.move(oldLast, insertIndex);
+        }
+      } catch (_) {
+        _playlistLoaded = false;
+      }
+    } else {
+      _playlistLoaded = false;
+    }
+    queue.add(_songs.map(_toMediaItem).toList(growable: false));
+    _broadcastState();
+  }
+
   /// Opens the queue at [index] (or jumps seamlessly inside the loaded mpv
   /// playlist) and starts playback without tearing down the media notification.
+  /// Online `stream://` tracks are resolved just-in-time via [OnlineMusicService].
   Future<void> playAt(int index) async {
     if (index < 0 || index >= _songs.length) return;
 
@@ -298,22 +343,44 @@ class CustomAudioHandler extends BaseAudioHandler {
     await _activateAudioSession();
 
     try {
-      final int loadedCount = _player.state.playlist.medias.length;
-      if (_playlistLoaded && index < loadedCount) {
-        await _player.jump(index);
-        if (!_player.state.playing) {
-          await _player.play();
+      Song target = _songs[index];
+      final bool hasUnresolvedOnline =
+          _songs.any((Song s) => s.path.startsWith('stream://'));
+
+      if (target.path.startsWith('stream://') ||
+          (target.isOnlineStream && !target.path.startsWith('http'))) {
+        final String? resolved = await OnlineMusicService.resolveStreamUrl(target);
+        if (resolved == null || resolved.isEmpty) {
+          _isSwitchingTrack = false;
+          _fail(Exception('Не удалось получить аудиопоток для "${target.title}"'));
+          return;
         }
+        target = target.withOnlineMeta(path: resolved);
+        _songs[index] = target;
+      }
+
+      if (hasUnresolvedOnline || target.isOnlineStream) {
+        // Online queues may contain unresolved `stream://` entries whose URLs
+        // expire, so open the resolved current track directly and resolve the
+        // next entry on skip/completion.
+        await _player.open(Media(target.path), play: true);
+        _playlistLoaded = false;
       } else {
-        final List<Media> medias = <Media>[
-          for (final Song song in _songs) Media(song.path),
-        ];
-        // `Playlist.index` makes libmpv start on the requested entry, exactly
-        // like just_audio's `initialIndex`.
-        await _player.open(Playlist(medias, index: index), play: true);
-        _playlistLoaded = true;
-        if (_shuffleEnabled && _songs.length > 1) {
-          await _applyShuffleToLoadedPlaylist();
+        final int loadedCount = _player.state.playlist.medias.length;
+        if (_playlistLoaded && index < loadedCount) {
+          await _player.jump(index);
+          if (!_player.state.playing) {
+            await _player.play();
+          }
+        } else {
+          final List<Media> medias = <Media>[
+            for (final Song song in _songs) Media(song.path),
+          ];
+          await _player.open(Playlist(medias, index: index), play: true);
+          _playlistLoaded = true;
+          if (_shuffleEnabled && _songs.length > 1) {
+            await _applyShuffleToLoadedPlaylist();
+          }
         }
       }
       await _applyRepeatMode();

@@ -10,7 +10,30 @@
 
 ---
 
-## 0. Итерация 2026-12-19 (Stage 5: DSP Studio, Глитч-Волна + DB v4, LRC-редактор, Dotify UX и Кибер-Мастерская)
+## 0. Итерация 2026-12-19 (Stage 6: Настоящий онлайн-поиск YT/SC/Deezer + живой стриминг, HD-обложки везде, Глобальные обои и 5-вкладочная Визуальная Студия)
+
+Глубокая переработка онлайн-поиска, системы обложек и кастомизации визуала по итогам детальной инспекции 37 экранов Dotify (включая все 7 подменю настроек: `Аудио`, `Вид`, `Плеер`, `Мини плеер`, `Жесты`, `Кастомизация`, `Мастерская`).
+
+- **Настоящий многоисточниковый онлайн-поиск, живой стриминг и скачивание (`pubspec.yaml`, `lib/models/song_model.dart`, `lib/services/online_music_service.dart`, `lib/screens/search_screen.dart`, `lib/services/custom_audio_handler.dart`, `lib/services/audio_player_handler.dart`)**:
+  - Добавлены чистые Dart-библиотеки `youtube_explode_dart ^3.1.0` и `soundcloud_explode_dart ^1.1.0` + Deezer/iTunes Public API.
+  - Параллельный поиск по **YouTube + SoundCloud + Deezer + Локальная медиатека + Яндекс** с изоляцией ошибок и 9-секундными таймаутами, дедупликацией и релевантным ранжированием.
+  - **Мгновенное потоковое воспроизведение** прямо в `media_kit` (`libmpv`) через 25-минутный TTL-кэш резолвера `OnlineMusicService.resolveStreamUrl` + автопереход по онлайн-очереди + `addToQueueNext`.
+  - **Реальное скачивание в офлайн** с живым `%` прогрессом, безопасным `.part` → финальный файл и сохранением HD-обложки.
+- **Умный движок HD-обложек (`lib/services/artwork_service.dart`, `lib/widgets/artwork_thumb.dart`, `lib/services/notification_art_service.dart`)**:
+  - 5-ступенчатый приоритет для каждого трека: кастомная обложка из галереи (`custom_art/`) → `coverUrl` онлайн-трека → встроенная обложка MediaStore → **автопоиск HD-обложек Deezer/iTunes (600–1000px) с вечным дисковым кэшем** (`art_cache/`, лимит 3 параллельных запроса) → глобальная обложка по умолчанию.
+  - Подключён во всех экранах (список треков, волна, альбомы в Медиатеке, поиск, мини-плеер, плеер и даже системная шторка Android/HyperIsland!).
+  - В меню плеера (`⋮`) и долгом нажатии на трек добавлены: **«Сменить обложку (Галерея)»**, **«Найти HD обложку в сети»**, **«Сбросить кастомную обложку»**.
+- **Сквозные обои и 5-вкладочная Кибер-Мастерская (`image_picker ^1.2.4`, `lib/services/cyber_workshop_service.dart`, `lib/widgets/global_backdrop.dart`, `lib/widgets/vinyl_cover.dart`, `lib/widgets/custom_seekbars.dart`, `lib/widgets/cyber_workshop_sheet.dart`, `lib/widgets/mini_player.dart`, `lib/screens/player_screen.dart`, `lib/screens/home_screen.dart`)**:
+  - `GlobalBackdrop` установлен во всех экранах приложения (`HomeScreen`, `SearchScreen`, `SettingsScreen`, `AnalyticsScreen`, `PlaylistsScreen`, `PlaylistDetailScreen`, `QueueScreen`, `LrcEditorScreen`).
+  - Нативный выбор фото из галереи (`ImagePicker`) с копированием в постоянную **Библиотеку фонов** (`visual_library/`), 4 активных слота (`Фон приложения`, `Фон плеера`, `Обложка по умолчанию`, `Ползунок`), локальные именованные пресеты + JSON экспорт/импорт.
+  - 4 живых слайдера (`Прозрачность панелей`, `Размытие стекла`, `Размытие фона`, `Затемнение фона`) + тумблеры (`Авто-обложки`, `Адаптивный цвет`, `Бейджи площадок`).
+  - 3 стиля Плеера (`Стандартный`, вращающаяся **Виниловая пластинка `VinylCover`**, `Большая обложка`), 5 режимов фона плеера (`Нет / Оттенок / Объединённый / Обложка / Свой фон`), 3 стиля ползунка `CyberSeekbar` (`Win95 Блоки / 60fps Волна Waveform / Неон-линия`).
+  - 4 стиля Мини-плеера (`Капсула` с заливкой прогресса, `Стандартный`, `Минимализм`, `Колода`), выбор формы обложки (`Квадрат / Скруглённая / Круг`) и свайп-жесты для списка треков (`+ В очередь / ♥ Лайк`) и мини-плеера.
+- **Проверки**: `dart analyze` (**No issues found!**), `flutter test` (**78/78 passed**: +23 новых теста в `test/online_music_service_test.dart` и `test/visual_studio_v2_test.dart`), `flutter build apk --debug` (JDK 21), живой деплой и проверка онлайн-поиска + HD-обложек + 5-вкладочной студии на Poco F6 Pro (`-s 2fd6cea5`, 0 ошибок в `logcat`).
+
+---
+
+## 0a. Итерация 2026-12-19 (Stage 5: DSP Studio, Глитч-Волна + DB v4, LRC-редактор, Dotify UX и Кибер-Мастерская)
 
 Масштабное функциональное обновление `glitch_player` по итогам разбора Dotify, строго в кибердек/ретро-глитч эстетике (`NeonColors`, `AppType`, `TerminalButton`, 4 темы + Soft/Contrast) с сохранением всех архитектурных инвариантов.
 

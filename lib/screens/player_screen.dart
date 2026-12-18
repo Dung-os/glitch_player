@@ -18,11 +18,13 @@ import '../services/lyrics_service.dart';
 import '../theme/app_theme.dart';
 import '../widgets/ascii_drift.dart';
 import '../widgets/atmosphere.dart';
+import '../widgets/custom_seekbars.dart';
+import '../widgets/cyber_workshop_sheet.dart';
 import '../widgets/dsp_studio_sheet.dart';
 import '../widgets/glitch_cover.dart';
 import '../widgets/lyrics_panel.dart';
 import '../widgets/terminal_button.dart';
-import '../widgets/win95_progress_bar.dart';
+import '../widgets/vinyl_cover.dart';
 import 'lrc_editor_screen.dart';
 import 'queue_screen.dart';
 
@@ -63,6 +65,7 @@ class _PlayerScreenState extends State<PlayerScreen> {
     widget.player.addListener(_onPlayerChanged);
     DspSettingsController.instance.addListener(_onExternalSettingsChanged);
     CyberWorkshopService.instance.addListener(_onExternalSettingsChanged);
+    ArtworkService.revision.addListener(_onArtworkRevision);
     _syncArtwork();
     _syncLyrics();
     _syncFavorite();
@@ -75,12 +78,30 @@ class _PlayerScreenState extends State<PlayerScreen> {
     widget.player.removeListener(_onPlayerChanged);
     DspSettingsController.instance.removeListener(_onExternalSettingsChanged);
     CyberWorkshopService.instance.removeListener(_onExternalSettingsChanged);
+    ArtworkService.revision.removeListener(_onArtworkRevision);
     _isPlayingNotifier.dispose();
     super.dispose();
   }
 
+  void _onArtworkRevision() {
+    _artworkSongId = null;
+    _syncArtwork();
+  }
+
   void _onExternalSettingsChanged() {
     if (!mounted) return;
+    if (CyberWorkshopService.instance.adaptiveCoverAccent &&
+        _adaptiveAccent == null &&
+        _artwork != null &&
+        _artwork!.isNotEmpty) {
+      unawaited(
+        CyberWorkshopService.extractAccentFromEncodedImage(_artwork!)
+            .then((Color? color) {
+          if (!mounted) return;
+          setState(() => _adaptiveAccent = color);
+        }),
+      );
+    }
     setState(() {});
   }
 
@@ -198,6 +219,117 @@ class _PlayerScreenState extends State<PlayerScreen> {
     setState(() => _isLyricsVisible = !_isLyricsVisible);
   }
 
+  void _openPlayerMenu() {
+    final Song? song = widget.player.currentSong;
+    if (song == null) return;
+    final NeonColors colors = context.neonColors;
+    showModalBottomSheet<void>(
+      context: context,
+      backgroundColor: Theme.of(context).scaffoldBackgroundColor,
+      shape: const RoundedRectangleBorder(),
+      builder: (BuildContext sheetContext) {
+        return SafeArea(
+          child: Container(
+            decoration: BoxDecoration(
+              border: Border(top: BorderSide(color: colors.accentCyan)),
+            ),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: <Widget>[
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(18, 14, 18, 8),
+                  child: Row(
+                    children: <Widget>[
+                      Text(
+                        '// ДЕЙСТВИЯ ТРЕКА',
+                        style: AppType.mono(
+                          size: 10,
+                          color: colors.accentCyan,
+                          letterSpacing: 1.4,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                ListTile(
+                  leading: Icon(Icons.photo_library_outlined,
+                      color: colors.accentCyan),
+                  title: Text('СМЕНИТЬ ОБЛОЖКУ (ГАЛЕРЕЯ)',
+                      style: AppType.mono(size: 11.5, color: colors.textPrimary)),
+                  onTap: () async {
+                    Navigator.of(sheetContext).pop();
+                    final String? saved =
+                        await ArtworkService.pickAndSaveCustomCoverForTrack(
+                      title: song.title,
+                      artist: song.artist,
+                    );
+                    if (!mounted || saved == null) return;
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      SnackBar(
+                        content: Text('ОБЛОЖКА ТРЕКА ОБНОВЛЕНА',
+                            style: AppType.mono(size: 10)),
+                      ),
+                    );
+                  },
+                ),
+                ListTile(
+                  leading: Icon(Icons.cloud_download_outlined,
+                      color: colors.accentCyan),
+                  title: Text('НАЙТИ HD ОБЛОЖКУ В СЕТИ',
+                      style: AppType.mono(size: 11.5, color: colors.textPrimary)),
+                  onTap: () async {
+                    Navigator.of(sheetContext).pop();
+                    final Uint8List? fetched =
+                        await ArtworkService.forceRefetchOnlineCover(
+                      songId: song.id,
+                      title: song.title,
+                      artist: song.artist,
+                    );
+                    if (!mounted) return;
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      SnackBar(
+                        content: Text(
+                          fetched != null
+                              ? 'HD ОБЛОЖКА ЗАГРУЖЕНА'
+                              : 'ОБЛОЖКА В СЕТИ НЕ НАЙДЕНА',
+                          style: AppType.mono(size: 10),
+                        ),
+                      ),
+                    );
+                  },
+                ),
+                ListTile(
+                  leading: Icon(Icons.restore_outlined,
+                      color: colors.accentPink),
+                  title: Text('СБРОСИТЬ КАСТОМНУЮ ОБЛОЖКУ',
+                      style: AppType.mono(size: 11.5, color: colors.textPrimary)),
+                  onTap: () async {
+                    Navigator.of(sheetContext).pop();
+                    await ArtworkService.clearCustomCoverForTrack(
+                      title: song.title,
+                      artist: song.artist,
+                    );
+                  },
+                ),
+                Divider(height: 1, color: colors.hairline),
+                ListTile(
+                  leading: Icon(Icons.auto_fix_high_rounded,
+                      color: colors.accentCyan),
+                  title: Text('КИБЕР-МАСТЕРСКАЯ (ВИЗУАЛ И ФОНЫ)',
+                      style: AppType.mono(size: 11.5, color: colors.textPrimary)),
+                  onTap: () {
+                    Navigator.of(sheetContext).pop();
+                    unawaited(CyberWorkshopSheet.show(context));
+                  },
+                ),
+              ],
+            ),
+          ),
+        );
+      },
+    );
+  }
+
   void _syncArtwork() {
     final Song? song = widget.player.currentSong;
     if (song?.id == _artworkSongId) return;
@@ -210,7 +342,12 @@ class _PlayerScreenState extends State<PlayerScreen> {
     if (song == null) return;
 
     unawaited(
-      ArtworkService.artworkFor(song.id).then((Uint8List? bytes) async {
+      ArtworkService.artworkForTrack(
+        songId: song.id,
+        title: song.title,
+        artist: song.artist,
+        coverUrl: song.coverUrl,
+      ).then((Uint8List? bytes) async {
         if (!mounted || request != _artworkRequest) return;
         Color? extracted;
         if (bytes != null &&
@@ -322,7 +459,9 @@ class _PlayerScreenState extends State<PlayerScreen> {
     final NeonColors colors = context.neonColors;
     final Color background = Theme.of(context).scaffoldBackgroundColor;
     final CyberWorkshopService workshop = CyberWorkshopService.instance;
-    final String? customPath = workshop.customBackdropPath;
+    final PlayerBackdropMode mode = workshop.playerBackdropMode;
+    final String? customPath =
+        workshop.customBackdropPath ?? workshop.appBackdropPath;
     final bool hasCustomFile =
         customPath != null && customPath.isNotEmpty && File(customPath).existsSync();
     final Uint8List? bytes = _artwork;
@@ -330,18 +469,23 @@ class _PlayerScreenState extends State<PlayerScreen> {
         (workshop.adaptiveCoverAccent ? _adaptiveAccent : null) ??
             colors.accentCyan;
 
-    if (!hasCustomFile && (bytes == null || bytes.isEmpty)) {
+    if (mode == PlayerBackdropMode.none) {
+      return ColoredBox(color: background);
+    }
+
+    if (mode == PlayerBackdropMode.tint ||
+        (mode != PlayerBackdropMode.custom && (bytes == null || bytes.isEmpty) && !hasCustomFile)) {
       return DecoratedBox(
         decoration: BoxDecoration(
           gradient: RadialGradient(
-            center: const Alignment(-0.4, -0.5),
+            center: const Alignment(-0.3, -0.55),
             radius: 1.35,
             colors: <Color>[
               accentTint.withValues(
-                alpha: colors.isContrast ? 0.16 : 0.09,
+                alpha: colors.isContrast ? 0.24 : 0.14,
               ),
               colors.accentPink.withValues(
-                alpha: colors.isContrast ? 0.09 : 0.04,
+                alpha: colors.isContrast ? 0.12 : 0.06,
               ),
               background,
             ],
@@ -350,8 +494,28 @@ class _PlayerScreenState extends State<PlayerScreen> {
       );
     }
 
-    final double blurSigma = hasCustomFile ? workshop.backdropBlurSigma : 46.0;
-    final Widget rawImage = hasCustomFile
+    final bool useCustom = mode == PlayerBackdropMode.custom && hasCustomFile;
+    if (!useCustom && (bytes == null || bytes.isEmpty)) {
+      if (hasCustomFile) {
+        return _buildImageBackdrop(
+          image: Image.file(File(customPath), fit: BoxFit.cover, gaplessPlayback: true),
+          blurSigma: workshop.backdropBlurPx,
+          dim: workshop.backdropDim,
+          background: background,
+          accentTint: accentTint,
+          tintOverlay: workshop.adaptiveCoverAccent && _adaptiveAccent != null,
+        );
+      }
+      return ColoredBox(color: background);
+    }
+
+    final double blurSigma = useCustom
+        ? workshop.backdropBlurPx
+        : mode == PlayerBackdropMode.blended
+            ? 24.0
+            : 46.0;
+    final double dim = useCustom ? workshop.backdropDim : 0.52;
+    final Widget rawImage = useCustom
         ? Image.file(
             File(customPath),
             fit: BoxFit.cover,
@@ -365,6 +529,29 @@ class _PlayerScreenState extends State<PlayerScreen> {
             filterQuality: FilterQuality.low,
           );
 
+    return _buildImageBackdrop(
+      image: rawImage,
+      blurSigma: blurSigma,
+      dim: dim,
+      background: background,
+      accentTint: accentTint,
+      tintOverlay: mode == PlayerBackdropMode.blended ||
+          (workshop.adaptiveCoverAccent && _adaptiveAccent != null),
+    );
+  }
+
+  Widget _buildImageBackdrop({
+    required Widget image,
+    required double blurSigma,
+    required double dim,
+    required Color background,
+    required Color accentTint,
+    required bool tintOverlay,
+  }) {
+    final double topAlpha = (dim * 0.72).clamp(0.18, 0.78);
+    final double midAlpha = (dim * 0.92).clamp(0.32, 0.88);
+    final double botAlpha = (dim + 0.36).clamp(0.62, 0.98);
+
     return RepaintBoundary(
       child: Stack(
         fit: StackFit.expand,
@@ -375,31 +562,22 @@ class _PlayerScreenState extends State<PlayerScreen> {
                 sigmaX: blurSigma,
                 sigmaY: blurSigma,
               ),
-              child: Transform.scale(scale: 1.16, child: rawImage),
+              child: Transform.scale(scale: 1.14, child: image),
             )
           else
-            rawImage,
+            image,
           DecoratedBox(
             decoration: BoxDecoration(
               gradient: LinearGradient(
                 begin: Alignment.topCenter,
                 end: Alignment.bottomCenter,
                 colors: <Color>[
-                  (workshop.adaptiveCoverAccent && _adaptiveAccent != null
-                          ? Color.lerp(background, accentTint, 0.22)!
+                  (tintOverlay
+                          ? Color.lerp(background, accentTint, 0.25)!
                           : background)
-                      .withValues(
-                    alpha: (0.55 + 0.15 * AppSettings.instance.uiOpacity)
-                        .clamp(0.45, 0.75),
-                  ),
-                  background.withValues(
-                    alpha: (0.70 + 0.15 * AppSettings.instance.uiOpacity)
-                        .clamp(0.60, 0.88),
-                  ),
-                  background.withValues(
-                    alpha: (0.91 + 0.07 * AppSettings.instance.uiOpacity)
-                        .clamp(0.86, 0.98),
-                  ),
+                      .withValues(alpha: topAlpha),
+                  background.withValues(alpha: midAlpha),
+                  background.withValues(alpha: botAlpha),
                 ],
                 stops: const <double>[0, 0.55, 1],
               ),
@@ -428,6 +606,7 @@ class _PlayerScreenState extends State<PlayerScreen> {
             index: player.currentIndex + 1,
             total: player.queue.length,
             onBack: () => Navigator.of(context).maybePop(),
+            onOpenMenu: _openPlayerMenu,
             onOpenQueue: _openQueue,
           ),
           Expanded(
@@ -449,9 +628,15 @@ class _PlayerScreenState extends State<PlayerScreen> {
                   CoverSizePreset.medium => 1.0,
                   CoverSizePreset.large => 1.14,
                 };
-                final double baseCoverLimit = compact
-                    ? (_isLyricsVisible ? 220.0 : 300.0)
-                    : (_isLyricsVisible ? 280.0 : 380.0);
+                final PlayerVisualStyle visualStyle =
+                    CyberWorkshopService.instance.playerStyle;
+                final double baseCoverLimit = visualStyle == PlayerVisualStyle.largeCover
+                    ? (compact
+                        ? (_isLyricsVisible ? 240.0 : 340.0)
+                        : (_isLyricsVisible ? 300.0 : 420.0))
+                    : compact
+                        ? (_isLyricsVisible ? 220.0 : 300.0)
+                        : (_isLyricsVisible ? 280.0 : 380.0);
                 final double reservedChrome =
                     (_isLyricsVisible ? lyricsHeight : 0.0) +
                     (compact ? 290.0 : 330.0);
@@ -499,11 +684,21 @@ class _PlayerScreenState extends State<PlayerScreen> {
                                             }
                                           }
                                         : null,
-                                child: GlitchCover(
-                                  artwork: _artwork,
-                                  trigger: song.id,
-                                  loading: _artworkLoading || player.isLoading,
-                                ),
+                                child: switch (visualStyle) {
+                                  PlayerVisualStyle.vinyl => VinylCover(
+                                      artwork: _artwork,
+                                      trigger: song.id,
+                                      isPlaying: player.isPlaying,
+                                      loading: _artworkLoading || player.isLoading,
+                                    ),
+                                  PlayerVisualStyle.standard ||
+                                  PlayerVisualStyle.largeCover =>
+                                    GlitchCover(
+                                      artwork: _artwork,
+                                      trigger: song.id,
+                                      loading: _artworkLoading || player.isLoading,
+                                    ),
+                                },
                               ),
                             ),
                           ),
@@ -577,10 +772,11 @@ class _PlayerScreenState extends State<PlayerScreen> {
                           ) {
                             final Duration position =
                                 snapshot.data ?? Duration.zero;
-                            return Win95ProgressBar(
+                            return CyberSeekbar(
                               position: position,
                               duration: player.duration,
                               enabled: player.hasTrack,
+                              isPlaying: player.isPlaying,
                               onSeek: (double fraction) {
                                 final int total =
                                     player.duration.inMilliseconds;
@@ -698,6 +894,7 @@ class _PlayerHeader extends StatelessWidget {
     required this.index,
     required this.total,
     required this.onBack,
+    required this.onOpenMenu,
     required this.onOpenQueue,
   });
 
@@ -705,6 +902,7 @@ class _PlayerHeader extends StatelessWidget {
   final int index;
   final int total;
   final VoidCallback onBack;
+  final VoidCallback onOpenMenu;
   final VoidCallback onOpenQueue;
 
   @override
@@ -763,10 +961,18 @@ class _PlayerHeader extends StatelessWidget {
           ),
         ),
         TerminalIconButton(
+          icon: Icons.more_vert_rounded,
+          tooltip: 'Обложка и визуал',
+          size: 36,
+          iconSize: 19,
+          onPressed: onOpenMenu,
+        ),
+        const SizedBox(width: 6),
+        TerminalIconButton(
           icon: Icons.queue_music_rounded,
           tooltip: 'Up Next',
-          size: 38,
-          iconSize: 20,
+          size: 36,
+          iconSize: 19,
           onPressed: onOpenQueue,
         ),
       ],
@@ -878,16 +1084,56 @@ class _TrackMetadataRow extends StatelessWidget {
                   ),
                 ),
                 const SizedBox(height: 4),
-                Text(
-                  song.artist,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: AppType.mono(
-                    size: 11.5,
-                    height: 1.2,
-                    color: colors.textSecondary,
-                    letterSpacing: 0.8,
-                  ),
+                Row(
+                  children: <Widget>[
+                    if (CyberWorkshopService.instance.showPlatformBadges) ...<Widget>[
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 5,
+                          vertical: 1,
+                        ),
+                        margin: const EdgeInsets.only(right: 6),
+                        decoration: BoxDecoration(
+                          border: Border.all(
+                            color: song.isOnlineStream
+                                ? colors.accentCyan.withValues(alpha: 0.7)
+                                : colors.hairline,
+                          ),
+                          color: song.isOnlineStream
+                              ? colors.accentCyan.withValues(alpha: 0.14)
+                              : colors.bgOverlay.withValues(alpha: 0.5),
+                        ),
+                        child: Text(
+                          song.sourceTag == 'YOUTUBE'
+                              ? 'YT'
+                              : song.sourceTag == 'SOUNDCLOUD'
+                                  ? 'SC'
+                                  : song.sourceTag == 'DEEZER'
+                                      ? 'DZ'
+                                      : 'LOC',
+                          style: AppType.mono(
+                            size: 8,
+                            color: song.isOnlineStream
+                                ? colors.accentCyan
+                                : colors.textSecondary,
+                          ),
+                        ),
+                      ),
+                    ],
+                    Expanded(
+                      child: Text(
+                        song.artist,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: AppType.mono(
+                          size: 11.5,
+                          height: 1.2,
+                          color: colors.textSecondary,
+                          letterSpacing: 0.8,
+                        ),
+                      ),
+                    ),
+                  ],
                 ),
               ],
             ),

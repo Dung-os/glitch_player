@@ -9,7 +9,7 @@ import '../services/db_helper.dart';
 import '../services/download_service.dart';
 import '../theme/app_theme.dart';
 import '../widgets/artwork_thumb.dart';
-import '../widgets/atmosphere.dart';
+import '../widgets/global_backdrop.dart';
 import '../widgets/terminal_button.dart';
 import 'player_screen.dart';
 
@@ -199,7 +199,7 @@ class _PlaylistDetailScreenState extends State<PlaylistDetailScreen> {
       body: Stack(
         fit: StackFit.expand,
         children: <Widget>[
-          const AtmosphereBackground(),
+          const GlobalBackdrop(),
           SafeArea(
             child: Column(
               children: <Widget>[
@@ -339,7 +339,7 @@ class _PlaylistTrackTile extends StatelessWidget {
             children: <Widget>[
               SizedBox(width: 22, child: Text((index + 1).toString().padLeft(2, '0'), style: AppType.mono(size: 9, color: active ? colors.accentCyan : colors.accentPink.withValues(alpha: 0.4), letterSpacing: 0.5))),
               const SizedBox(width: 8),
-              ArtworkThumb(songId: track.id, size: 46, active: active),
+              ArtworkThumb(songId: track.id, title: track.title, artist: track.artist, size: 46, active: active),
               const SizedBox(width: 13),
               Expanded(
                 child: Column(

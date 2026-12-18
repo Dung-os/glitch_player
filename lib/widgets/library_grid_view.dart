@@ -936,6 +936,8 @@ class _LibraryGridViewState extends State<LibraryGridView> {
               child: Center(
                 child: ArtworkThumb(
                   songId: album.representativeSongId,
+                  title: album.name,
+                  artist: album.artist,
                   size: 88,
                 ),
               ),

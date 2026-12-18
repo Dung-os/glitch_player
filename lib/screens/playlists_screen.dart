@@ -9,7 +9,7 @@ import '../services/db_helper.dart';
 import '../services/yandex_auth_service.dart';
 import '../services/yandex_import_service.dart';
 import '../theme/app_theme.dart';
-import '../widgets/atmosphere.dart';
+import '../widgets/global_backdrop.dart';
 import '../widgets/playlist_dialogs.dart';
 import '../widgets/terminal_button.dart';
 import 'player_screen.dart';
@@ -311,7 +311,7 @@ class _PlaylistsScreenState extends State<PlaylistsScreen> {
       body: Stack(
         fit: StackFit.expand,
         children: <Widget>[
-          const AtmosphereBackground(showGrid: false, subtle: true),
+          const GlobalBackdrop(showGrid: false, subtle: true),
           SafeArea(
             child: Column(
               children: <Widget>[

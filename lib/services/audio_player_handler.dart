@@ -69,6 +69,8 @@ class AudioPlayerHandler extends ChangeNotifier {
 
   void setQueue(List<Song> newQueue) => _handler.setQueue(newQueue);
 
+  Future<void> addToQueueNext(Song song) => _handler.addToQueueNext(song);
+
   Future<void> moveQueueItem(int oldIndex, int newIndex) =>
       _handler.moveQueueItem(oldIndex, newIndex);
 

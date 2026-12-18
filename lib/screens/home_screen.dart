@@ -12,6 +12,7 @@ import '../models/playlist_model.dart';
 import '../models/smart_mix.dart';
 import '../models/song_model.dart';
 import '../services/app_settings.dart';
+import '../services/artwork_service.dart';
 import '../services/audio_player_handler.dart';
 import '../services/cyber_workshop_service.dart';
 import '../services/db_helper.dart';
@@ -21,10 +22,11 @@ import '../services/glitch_wave_engine.dart';
 import '../services/library_cache_service.dart';
 import '../theme/app_theme.dart';
 import '../theme/theme_controller.dart';
-import '../widgets/atmosphere.dart';
+import '../widgets/artwork_thumb.dart';
 import '../widgets/cyber_workshop_sheet.dart';
 import '../widgets/dsp_studio_sheet.dart';
 import '../widgets/glitch_wave_section.dart';
+import '../widgets/global_backdrop.dart';
 import '../widgets/library_grid_view.dart';
 import '../widgets/listener_level_card.dart';
 import '../widgets/mini_player.dart';
@@ -606,7 +608,7 @@ class _HomeScreenState extends State<HomeScreen> {
       body: Stack(
         fit: StackFit.expand,
         children: <Widget>[
-          const AtmosphereBackground(showGrid: false, subtle: true),
+          const GlobalBackdrop(showGrid: false, subtle: true),
           SafeArea(
             child: Column(
               children: <Widget>[
@@ -1289,22 +1291,181 @@ class _HomeScreenState extends State<HomeScreen> {
     );
   }
 
+  void _openTrackMenu(Song song) {
+    final NeonColors colors = context.neonColors;
+    showModalBottomSheet<void>(
+      context: context,
+      backgroundColor: Theme.of(context).scaffoldBackgroundColor,
+      shape: const RoundedRectangleBorder(),
+      builder: (BuildContext sheetContext) {
+        return SafeArea(
+          child: Container(
+            decoration: BoxDecoration(
+              border: Border(top: BorderSide(color: colors.accentCyan)),
+            ),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: <Widget>[
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(18, 14, 18, 6),
+                  child: Align(
+                    alignment: Alignment.centerLeft,
+                    child: Text(
+                      song.title,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: AppType.mono(
+                        size: 11,
+                        color: colors.accentCyan,
+                        weight: FontWeight.w700,
+                      ),
+                    ),
+                  ),
+                ),
+                ListTile(
+                  leading: Icon(Icons.queue_play_next_rounded,
+                      color: colors.accentCyan),
+                  title: Text('ДОБАВИТЬ В ОЧЕРЕДЬ (СЛЕДУЮЩИМ)',
+                      style: AppType.mono(size: 11, color: colors.textPrimary)),
+                  onTap: () {
+                    Navigator.of(sheetContext).pop();
+                    unawaited(widget.player.addToQueueNext(song));
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      SnackBar(
+                        duration: const Duration(seconds: 2),
+                        content: Text('+ В ОЧЕРЕДЬ: ${song.title}',
+                            style: AppType.mono(size: 10)),
+                      ),
+                    );
+                  },
+                ),
+                ListTile(
+                  leading: Icon(Icons.favorite_outline, color: colors.accentPink),
+                  title: Text('В ИЗБРАННОЕ / УБРАТЬ',
+                      style: AppType.mono(size: 11, color: colors.textPrimary)),
+                  onTap: () {
+                    Navigator.of(sheetContext).pop();
+                    unawaited(_toggleFavorite(song));
+                  },
+                ),
+                ListTile(
+                  leading: Icon(Icons.photo_library_outlined,
+                      color: colors.accentCyan),
+                  title: Text('СМЕНИТЬ ОБЛОЖКУ (ГАЛЕРЕЯ)',
+                      style: AppType.mono(size: 11, color: colors.textPrimary)),
+                  onTap: () async {
+                    Navigator.of(sheetContext).pop();
+                    final String? saved =
+                        await ArtworkService.pickAndSaveCustomCoverForTrack(
+                      title: song.title,
+                      artist: song.artist,
+                    );
+                    if (!mounted || saved == null) return;
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      SnackBar(
+                        content: Text('ОБЛОЖКА ОБНОВЛЕНА',
+                            style: AppType.mono(size: 10)),
+                      ),
+                    );
+                  },
+                ),
+                ListTile(
+                  leading: Icon(Icons.cloud_download_outlined,
+                      color: colors.accentCyan),
+                  title: Text('НАЙТИ HD ОБЛОЖКУ В СЕТИ',
+                      style: AppType.mono(size: 11, color: colors.textPrimary)),
+                  onTap: () async {
+                    Navigator.of(sheetContext).pop();
+                    final bytes = await ArtworkService.forceRefetchOnlineCover(
+                      songId: song.id,
+                      title: song.title,
+                      artist: song.artist,
+                    );
+                    if (!mounted) return;
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      SnackBar(
+                        content: Text(
+                          bytes != null
+                              ? 'HD ОБЛОЖКА НАЙДЕНА'
+                              : 'ОБЛОЖКА НЕ НАЙДЕНА',
+                          style: AppType.mono(size: 10),
+                        ),
+                      ),
+                    );
+                  },
+                ),
+              ],
+            ),
+          ),
+        );
+      },
+    );
+  }
+
+  Future<void> _runTrackSwipeAction(TrackSwipeAction action, Song song) async {
+    switch (action) {
+      case TrackSwipeAction.none:
+        return;
+      case TrackSwipeAction.addToQueue:
+        await widget.player.addToQueueNext(song);
+        if (!mounted) return;
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            duration: const Duration(milliseconds: 1400),
+            content: Text('+ В ОЧЕРЕДЬ: ${song.title}',
+                style: AppType.mono(size: 10)),
+          ),
+        );
+      case TrackSwipeAction.toggleFavorite:
+        await _toggleFavorite(song);
+    }
+  }
+
+  Widget _buildSwipeBg(TrackSwipeAction action, NeonColors colors, Alignment align) {
+    final bool isQueue = action == TrackSwipeAction.addToQueue;
+    final Color accent = isQueue ? colors.accentCyan : colors.accentPink;
+    return Container(
+      alignment: align,
+      padding: const EdgeInsets.symmetric(horizontal: 20),
+      color: accent.withValues(alpha: 0.16),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: <Widget>[
+          Icon(
+            isQueue ? Icons.queue_play_next_rounded : Icons.favorite_rounded,
+            color: accent,
+            size: 18,
+          ),
+          const SizedBox(width: 6),
+          Text(
+            isQueue ? '+ В ОЧЕРЕДЬ' : 'ИЗБРАННОЕ',
+            style: AppType.mono(size: 9.5, color: accent, letterSpacing: 1),
+          ),
+        ],
+      ),
+    );
+  }
+
   Widget _buildSongTile(Song song, int index, bool isPlaying, NeonColors colors, List<Song> currentPlaylist) {
-    final double opacity = AppSettings.instance.uiOpacity;
-    return Material(
+    final CyberWorkshopService workshop = CyberWorkshopService.instance;
+    final TrackSwipeAction leftAction = workshop.librarySwipeLeft;
+    final TrackSwipeAction rightAction = workshop.librarySwipeRight;
+
+    final Widget tile = Material(
       color: Colors.transparent,
       child: InkWell(
         onTap: () => _playSong(index, currentPlaylist),
+        onLongPress: () => _openTrackMenu(song),
         child: Padding(
-          padding: const EdgeInsets.fromLTRB(20, 11, 16, 11),
+          padding: const EdgeInsets.fromLTRB(20, 10, 16, 10),
           child: Row(
             children: [
               SizedBox(
-                width: 26,
+                width: 24,
                 child: Text(
                   (index + 1).toString().padLeft(2, '0'),
                   style: AppType.mono(
-                    size: 10.5,
+                    size: 10,
                     color: isPlaying
                         ? colors.accentCyan
                         : colors.accentPink.withValues(alpha: 0.55),
@@ -1312,28 +1473,16 @@ class _HomeScreenState extends State<HomeScreen> {
                 ),
               ),
               const SizedBox(width: 8),
-              Container(
-                width: 46,
-                height: 46,
-                decoration: BoxDecoration(
-                  border: Border.all(
-                    color: isPlaying ? colors.accentCyan : colors.hairline,
-                  ),
-                  color: colors.bgOverlay.withValues(alpha: 0.45 * opacity),
-                ),
-                child: Center(
-                  child: Text(
-                    colors.isBlackwall ? '壁' : '音',
-                    style: AppType.pixel(
-                      size: 20,
-                      color: isPlaying
-                          ? colors.accentCyan
-                          : colors.accentPink.withValues(alpha: 0.65),
-                    ),
-                  ),
-                ),
+              ArtworkThumb(
+                songId: song.id,
+                title: song.title,
+                artist: song.artist,
+                coverUrl: song.coverUrl,
+                size: 46,
+                active: isPlaying,
+                borderRadius: BorderRadius.circular(3),
               ),
-              const SizedBox(width: 13),
+              const SizedBox(width: 12),
               Expanded(
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
@@ -1343,8 +1492,8 @@ class _HomeScreenState extends State<HomeScreen> {
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: AppType.mono(
-                        size: 14.5,
-                        height: 1.35,
+                        size: 14,
+                        height: 1.3,
                         color: isPlaying ? colors.accentCyan : colors.textPrimary,
                       ),
                     ),
@@ -1354,8 +1503,8 @@ class _HomeScreenState extends State<HomeScreen> {
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: AppType.mono(
-                        size: 10.5,
-                        height: 1.35,
+                        size: 10,
+                        height: 1.3,
                         color: isPlaying ? colors.accentPink : colors.textSecondary,
                       ),
                     ),
@@ -1368,6 +1517,37 @@ class _HomeScreenState extends State<HomeScreen> {
           ),
         ),
       ),
+    );
+
+    if (leftAction == TrackSwipeAction.none &&
+        rightAction == TrackSwipeAction.none) {
+      return tile;
+    }
+
+    final DismissDirection dir = leftAction != TrackSwipeAction.none &&
+            rightAction != TrackSwipeAction.none
+        ? DismissDirection.horizontal
+        : leftAction != TrackSwipeAction.none
+            ? DismissDirection.endToStart
+            : DismissDirection.startToEnd;
+
+    return Dismissible(
+      key: ValueKey<String>('song_swipe_${song.id}_$index'),
+      direction: dir,
+      background: rightAction != TrackSwipeAction.none
+          ? _buildSwipeBg(rightAction, colors, Alignment.centerLeft)
+          : const SizedBox.shrink(),
+      secondaryBackground: leftAction != TrackSwipeAction.none
+          ? _buildSwipeBg(leftAction, colors, Alignment.centerRight)
+          : const SizedBox.shrink(),
+      confirmDismiss: (DismissDirection direction) async {
+        final TrackSwipeAction act = direction == DismissDirection.endToStart
+            ? leftAction
+            : rightAction;
+        unawaited(_runTrackSwipeAction(act, song));
+        return false;
+      },
+      child: tile,
     );
   }
 

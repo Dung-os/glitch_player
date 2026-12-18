@@ -8,7 +8,7 @@ import '../services/audio_player_handler.dart';
 import '../services/local_lrc_service.dart';
 import '../services/lyrics_service.dart';
 import '../theme/app_theme.dart';
-import '../widgets/atmosphere.dart';
+import '../widgets/global_backdrop.dart';
 import '../widgets/terminal_button.dart';
 
 enum _LrcEditorMode { text, tap }
@@ -435,7 +435,7 @@ class _LrcEditorScreenState extends State<LrcEditorScreen> {
       body: Stack(
         fit: StackFit.expand,
         children: <Widget>[
-          const AtmosphereBackground(showGrid: false, subtle: true),
+          const GlobalBackdrop(showGrid: false, subtle: true),
           SafeArea(
             child: Column(
               children: <Widget>[

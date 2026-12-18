@@ -65,7 +65,12 @@ abstract final class NotificationArtService {
 
     try {
       final Directory dir = await getTemporaryDirectory();
-      final Uint8List? embedded = await ArtworkService.artworkFor(song.id);
+      final Uint8List? embedded = await ArtworkService.artworkForTrack(
+        songId: song.id,
+        title: song.title,
+        artist: song.artist,
+        coverUrl: song.coverUrl,
+      );
       if (embedded != null && embedded.isNotEmpty) {
         final File file = File(p.join(dir.path, 'media_art_${song.id}.jpg'));
         if (!await file.exists() || await file.length() != embedded.length) {

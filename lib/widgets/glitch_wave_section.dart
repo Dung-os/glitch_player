@@ -434,6 +434,9 @@ class _GlitchWaveSectionState extends State<GlitchWaveSection>
                                 opacity: 0.9,
                                 child: ArtworkThumb(
                                   songId: mix.coverSong!.id,
+                                  title: mix.coverSong!.title,
+                                  artist: mix.coverSong!.artist,
+                                  coverUrl: mix.coverSong!.coverUrl,
                                   size: 46,
                                   active: true,
                                 ),
@@ -732,6 +735,9 @@ class _GlitchWaveSectionState extends State<GlitchWaveSection>
             children: <Widget>[
               ArtworkThumb(
                 songId: song.id,
+                title: song.title,
+                artist: song.artist,
+                coverUrl: song.coverUrl,
                 size: 40,
                 active: isCurrent,
               ),
@@ -892,6 +898,9 @@ class _GlitchWaveSectionState extends State<GlitchWaveSection>
                   children: <Widget>[
                     ArtworkThumb(
                       songId: song.id,
+                      title: song.title,
+                      artist: song.artist,
+                      coverUrl: song.coverUrl,
                       size: 98,
                       active: isCurrent,
                     ),

@@ -1,10 +1,12 @@
 import 'package:fl_chart/fl_chart.dart';
 import 'package:flutter/material.dart';
 
+import '../models/smart_mix.dart';
 import '../services/app_settings.dart';
 import '../services/db_helper.dart';
 import '../theme/app_theme.dart';
 import '../widgets/atmosphere.dart';
+import '../widgets/listener_level_card.dart';
 import '../widgets/terminal_button.dart';
 
 class AnalyticsScreen extends StatefulWidget {
@@ -18,6 +20,7 @@ class _AnalyticsScreenState extends State<AnalyticsScreen> {
   int _selectedPeriod = 1;
   bool _isLoading = true;
   Map<String, dynamic> _stats = <String, dynamic>{};
+  ListenerLevelStats? _levelStats;
 
   final List<Map<String, dynamic>> _periods = <Map<String, dynamic>>[
     <String, dynamic>{'label': '[ 7 DAYS ]', 'days': 7},
@@ -42,10 +45,13 @@ class _AnalyticsScreenState extends State<AnalyticsScreen> {
 
       final Map<String, dynamic> stats =
           await DbHelper.instance.getAnalytics(startDate);
+      final ListenerLevelStats levelStats =
+          await DbHelper.instance.getListenerLevelStats();
 
       if (!mounted) return;
       setState(() {
         _stats = stats;
+        _levelStats = levelStats;
         _isLoading = false;
       });
     } catch (_) {
@@ -167,11 +173,23 @@ class _AnalyticsScreenState extends State<AnalyticsScreen> {
     );
 
     if (totalPlays == 0) {
-      return Center(
-        child: Text(
-          '[ NO DATA FOR THIS PERIOD ]',
-          style: AppType.mono(color: colors.textSecondary),
-        ),
+      return ListView(
+        padding: const EdgeInsets.all(20),
+        children: <Widget>[
+          if (_levelStats != null) ...<Widget>[
+            ListenerLevelCard(stats: _levelStats!),
+            const SizedBox(height: 24),
+          ],
+          Center(
+            child: Padding(
+              padding: const EdgeInsets.symmetric(vertical: 32),
+              child: Text(
+                '[ NO DATA FOR THIS PERIOD ]',
+                style: AppType.mono(color: colors.textSecondary),
+              ),
+            ),
+          ),
+        ],
       );
     }
 
@@ -180,6 +198,10 @@ class _AnalyticsScreenState extends State<AnalyticsScreen> {
     return ListView(
       padding: const EdgeInsets.all(20),
       children: <Widget>[
+        if (_levelStats != null) ...<Widget>[
+          ListenerLevelCard(stats: _levelStats!),
+          const SizedBox(height: 16),
+        ],
         Container(
           padding: const EdgeInsets.all(16),
           decoration: BoxDecoration(

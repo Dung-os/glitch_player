@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 import 'dart:math' as math;
 import 'dart:typed_data';
 import 'dart:ui' as ui;
@@ -10,15 +11,19 @@ import '../models/song_model.dart';
 import '../services/app_settings.dart';
 import '../services/artwork_service.dart';
 import '../services/audio_player_handler.dart';
+import '../services/cyber_workshop_service.dart';
 import '../services/db_helper.dart';
+import '../services/dsp_settings_controller.dart';
 import '../services/lyrics_service.dart';
 import '../theme/app_theme.dart';
 import '../widgets/ascii_drift.dart';
 import '../widgets/atmosphere.dart';
+import '../widgets/dsp_studio_sheet.dart';
 import '../widgets/glitch_cover.dart';
 import '../widgets/lyrics_panel.dart';
 import '../widgets/terminal_button.dart';
 import '../widgets/win95_progress_bar.dart';
+import 'lrc_editor_screen.dart';
 import 'queue_screen.dart';
 
 /// "Now playing" screen: clean, spacious layout in Glitch/Cyberpunk aesthetic
@@ -45,13 +50,19 @@ class _PlayerScreenState extends State<PlayerScreen> {
   int _lyricsRequest = 0;
   bool _isLyricsVisible = false;
   bool _isFavorite = false;
+  bool _isDisliked = false;
   int? _favoriteSongId;
   int _favoriteRequest = 0;
+  Color? _adaptiveAccent;
+  late final ValueNotifier<bool> _isPlayingNotifier =
+      ValueNotifier<bool>(widget.player.isPlaying);
 
   @override
   void initState() {
     super.initState();
     widget.player.addListener(_onPlayerChanged);
+    DspSettingsController.instance.addListener(_onExternalSettingsChanged);
+    CyberWorkshopService.instance.addListener(_onExternalSettingsChanged);
     _syncArtwork();
     _syncLyrics();
     _syncFavorite();
@@ -62,11 +73,20 @@ class _PlayerScreenState extends State<PlayerScreen> {
     _lyricsRequest++;
     _favoriteRequest++;
     widget.player.removeListener(_onPlayerChanged);
+    DspSettingsController.instance.removeListener(_onExternalSettingsChanged);
+    CyberWorkshopService.instance.removeListener(_onExternalSettingsChanged);
+    _isPlayingNotifier.dispose();
     super.dispose();
+  }
+
+  void _onExternalSettingsChanged() {
+    if (!mounted) return;
+    setState(() {});
   }
 
   void _onPlayerChanged() {
     if (!mounted) return;
+    _isPlayingNotifier.value = widget.player.isPlaying;
     _syncArtwork();
     _syncLyrics();
     _syncFavorite();
@@ -79,13 +99,20 @@ class _PlayerScreenState extends State<PlayerScreen> {
 
     _favoriteSongId = song?.id;
     _isFavorite = false;
+    _isDisliked = false;
     final int request = ++_favoriteRequest;
     if (song == null) return;
 
     unawaited(
-      DbHelper.instance.isFavorite(song).then((bool fav) {
+      Future.wait<bool>(<Future<bool>>[
+        DbHelper.instance.isFavorite(song),
+        DbHelper.instance.isDisliked(song),
+      ]).then((List<bool> flags) {
         if (!mounted || request != _favoriteRequest) return;
-        setState(() => _isFavorite = fav);
+        setState(() {
+          _isFavorite = flags[0];
+          _isDisliked = flags[1];
+        });
       }).catchError((_) {}),
     );
   }
@@ -101,6 +128,62 @@ class _PlayerScreenState extends State<PlayerScreen> {
     } catch (_) {
       // Ignore DB failure so transport stays responsive.
     }
+  }
+
+  Future<void> _toggleDislike() async {
+    final Song? song = widget.player.currentSong;
+    if (song == null) return;
+    try {
+      final bool next = await DbHelper.instance.toggleDislike(song);
+      if (!mounted || widget.player.currentSong?.id != song.id) return;
+      setState(() => _isDisliked = next);
+      if (next) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            duration: const Duration(seconds: 2),
+            content: Text(
+              'ТРЕК ИСКЛЮЧЁН ИЗ ГЛИТЧ-ВОЛНЫ',
+              style: AppType.mono(size: 10.5),
+            ),
+          ),
+        );
+        if (widget.player.queue.length > 1) {
+          unawaited(widget.player.next());
+        }
+      }
+    } catch (_) {
+      // Ignore DB failure so transport stays responsive.
+    }
+  }
+
+  void _openDspStudio() {
+    unawaited(
+      DspStudioSheet.show(
+        context,
+        isPlayingListenable: _isPlayingNotifier,
+      ),
+    );
+  }
+
+  Future<void> _openLrcEditor() async {
+    final Song? song = widget.player.currentSong;
+    if (song == null) return;
+    final LyricsDocument? updated = await Navigator.of(context).push<LyricsDocument>(
+      MaterialPageRoute<LyricsDocument>(
+        builder: (_) => LrcEditorScreen(
+          song: song,
+          player: widget.player,
+          initialDocument: _lyricsDocument.isNotEmpty ? _lyricsDocument : null,
+        ),
+      ),
+    );
+    if (!mounted || updated == null) return;
+    setState(() {
+      _lyricsDocument = updated;
+      _lyricsStatus =
+          updated.isNotEmpty ? LyricsDisplayState.ready : LyricsDisplayState.notFound;
+      _isLyricsVisible = true;
+    });
   }
 
   void _openQueue() {
@@ -121,15 +204,26 @@ class _PlayerScreenState extends State<PlayerScreen> {
 
     _artworkSongId = song?.id;
     _artwork = null;
+    _adaptiveAccent = null;
     _artworkLoading = song != null;
     final int request = ++_artworkRequest;
     if (song == null) return;
 
     unawaited(
-      ArtworkService.artworkFor(song.id).then((Uint8List? bytes) {
+      ArtworkService.artworkFor(song.id).then((Uint8List? bytes) async {
+        if (!mounted || request != _artworkRequest) return;
+        Color? extracted;
+        if (bytes != null &&
+            bytes.isNotEmpty &&
+            CyberWorkshopService.instance.adaptiveCoverAccent) {
+          extracted = await CyberWorkshopService.extractAccentFromEncodedImage(
+            bytes,
+          );
+        }
         if (!mounted || request != _artworkRequest) return;
         setState(() {
           _artwork = bytes;
+          _adaptiveAccent = extracted;
           _artworkLoading = false;
         });
       }),
@@ -154,9 +248,10 @@ class _PlayerScreenState extends State<PlayerScreen> {
   }
 
   Future<void> _loadLyrics(Song song, int request) async {
-    final String? syncedLyrics = await LyricsService.fetchSyncedLyrics(
+    final String? syncedLyrics = await LyricsService.resolveSyncedLyrics(
       trackName: song.title,
       artistName: song.artist,
+      audioFilePath: song.path,
     );
 
     if (!mounted || request != _lyricsRequest) return;
@@ -226,17 +321,24 @@ class _PlayerScreenState extends State<PlayerScreen> {
   Widget _buildBackdrop() {
     final NeonColors colors = context.neonColors;
     final Color background = Theme.of(context).scaffoldBackgroundColor;
+    final CyberWorkshopService workshop = CyberWorkshopService.instance;
+    final String? customPath = workshop.customBackdropPath;
+    final bool hasCustomFile =
+        customPath != null && customPath.isNotEmpty && File(customPath).existsSync();
     final Uint8List? bytes = _artwork;
+    final Color accentTint =
+        (workshop.adaptiveCoverAccent ? _adaptiveAccent : null) ??
+            colors.accentCyan;
 
-    if (bytes == null || bytes.isEmpty) {
+    if (!hasCustomFile && (bytes == null || bytes.isEmpty)) {
       return DecoratedBox(
         decoration: BoxDecoration(
           gradient: RadialGradient(
             center: const Alignment(-0.4, -0.5),
             radius: 1.35,
             colors: <Color>[
-              colors.accentCyan.withValues(
-                alpha: colors.isContrast ? 0.14 : 0.08,
+              accentTint.withValues(
+                alpha: colors.isContrast ? 0.16 : 0.09,
               ),
               colors.accentPink.withValues(
                 alpha: colors.isContrast ? 0.09 : 0.04,
@@ -248,29 +350,45 @@ class _PlayerScreenState extends State<PlayerScreen> {
       );
     }
 
+    final double blurSigma = hasCustomFile ? workshop.backdropBlurSigma : 46.0;
+    final Widget rawImage = hasCustomFile
+        ? Image.file(
+            File(customPath),
+            fit: BoxFit.cover,
+            gaplessPlayback: true,
+            filterQuality: FilterQuality.low,
+          )
+        : Image.memory(
+            bytes!,
+            fit: BoxFit.cover,
+            gaplessPlayback: true,
+            filterQuality: FilterQuality.low,
+          );
+
     return RepaintBoundary(
       child: Stack(
         fit: StackFit.expand,
         children: <Widget>[
-          ImageFiltered(
-            imageFilter: ui.ImageFilter.blur(sigmaX: 46, sigmaY: 46),
-            child: Transform.scale(
-              scale: 1.18,
-              child: Image.memory(
-                bytes,
-                fit: BoxFit.cover,
-                gaplessPlayback: true,
-                filterQuality: FilterQuality.low,
+          if (blurSigma > 0.5)
+            ImageFiltered(
+              imageFilter: ui.ImageFilter.blur(
+                sigmaX: blurSigma,
+                sigmaY: blurSigma,
               ),
-            ),
-          ),
+              child: Transform.scale(scale: 1.16, child: rawImage),
+            )
+          else
+            rawImage,
           DecoratedBox(
             decoration: BoxDecoration(
               gradient: LinearGradient(
                 begin: Alignment.topCenter,
                 end: Alignment.bottomCenter,
                 colors: <Color>[
-                  background.withValues(
+                  (workshop.adaptiveCoverAccent && _adaptiveAccent != null
+                          ? Color.lerp(background, accentTint, 0.22)!
+                          : background)
+                      .withValues(
                     alpha: (0.55 + 0.15 * AppSettings.instance.uiOpacity)
                         .clamp(0.45, 0.75),
                   ),
@@ -358,10 +476,34 @@ class _PlayerScreenState extends State<PlayerScreen> {
                             ),
                             child: AspectRatio(
                               aspectRatio: 1,
-                              child: GlitchCover(
-                                artwork: _artwork,
-                                trigger: song.id,
-                                loading: _artworkLoading || player.isLoading,
+                              child: GestureDetector(
+                                onHorizontalDragEnd:
+                                    CyberWorkshopService.instance.swipeGesturesEnabled
+                                        ? (DragEndDetails details) {
+                                            final double v =
+                                                details.primaryVelocity ?? 0;
+                                            if (v < -220) {
+                                              unawaited(player.next());
+                                            } else if (v > 220) {
+                                              unawaited(player.previous());
+                                            }
+                                          }
+                                        : null,
+                                onVerticalDragEnd:
+                                    CyberWorkshopService.instance.swipeGesturesEnabled
+                                        ? (DragEndDetails details) {
+                                            final double v =
+                                                details.primaryVelocity ?? 0;
+                                            if (v > 320) {
+                                              Navigator.of(context).maybePop();
+                                            }
+                                          }
+                                        : null,
+                                child: GlitchCover(
+                                  artwork: _artwork,
+                                  trigger: song.id,
+                                  loading: _artworkLoading || player.isLoading,
+                                ),
                               ),
                             ),
                           ),
@@ -380,8 +522,10 @@ class _PlayerScreenState extends State<PlayerScreen> {
                       song: song,
                       compact: compact,
                       isFavorite: _isFavorite,
+                      isDisliked: _isDisliked,
                       canToggleFavorite: player.hasTrack,
                       onToggleFavorite: () => unawaited(_toggleFavorite()),
+                      onToggleDislike: () => unawaited(_toggleDislike()),
                     ),
                     SizedBox(
                       height: tiny
@@ -414,6 +558,7 @@ class _PlayerScreenState extends State<PlayerScreen> {
                             status: _lyricsStatus,
                             onSeek: (Duration position) =>
                                 unawaited(player.seek(position)),
+                            onEditLyrics: () => unawaited(_openLrcEditor()),
                           ),
                         ),
                       ),
@@ -490,7 +635,9 @@ class _PlayerScreenState extends State<PlayerScreen> {
                       player: player,
                       compact: compact,
                       isLyricsVisible: _isLyricsVisible,
+                      isDspActive: DspSettingsController.instance.hasActiveEffects,
                       onToggleLyrics: _toggleLyrics,
+                      onOpenDsp: _openDspStudio,
                     ),
                     SizedBox(
                       height: tiny
@@ -632,15 +779,19 @@ class _TrackMetadataRow extends StatelessWidget {
     required this.song,
     required this.compact,
     required this.isFavorite,
+    required this.isDisliked,
     required this.canToggleFavorite,
     required this.onToggleFavorite,
+    required this.onToggleDislike,
   });
 
   final Song song;
   final bool compact;
   final bool isFavorite;
+  final bool isDisliked;
   final bool canToggleFavorite;
   final VoidCallback onToggleFavorite;
+  final VoidCallback onToggleDislike;
 
   @override
   Widget build(BuildContext context) {
@@ -742,12 +893,23 @@ class _TrackMetadataRow extends StatelessWidget {
             ),
           ),
         ),
-        const SizedBox(width: 10),
+        const SizedBox(width: 8),
+        TerminalIconButton(
+          icon: isDisliked ? Icons.heart_broken : Icons.heart_broken_outlined,
+          tooltip: isDisliked ? 'Вернуть в волну' : 'Скрыть из Глитч-Волны',
+          size: 38,
+          iconSize: 18,
+          active: isDisliked,
+          activeColor: colors.accentPink,
+          inactiveColor: colors.textSecondary,
+          onPressed: canToggleFavorite ? onToggleDislike : null,
+        ),
+        const SizedBox(width: 6),
         TerminalIconButton(
           icon: isFavorite ? Icons.favorite : Icons.favorite_border,
           tooltip: isFavorite ? 'Убрать из избранного' : 'В избранное',
-          size: 40,
-          iconSize: 20,
+          size: 38,
+          iconSize: 19,
           active: isFavorite,
           activeColor: colors.accentPink,
           inactiveColor: colors.textSecondary,
@@ -817,13 +979,17 @@ class _ModePillsRow extends StatelessWidget {
     required this.player,
     required this.compact,
     required this.isLyricsVisible,
+    required this.isDspActive,
     required this.onToggleLyrics,
+    required this.onOpenDsp,
   });
 
   final AudioPlayerHandler player;
   final bool compact;
   final bool isLyricsVisible;
+  final bool isDspActive;
   final VoidCallback onToggleLyrics;
+  final VoidCallback onOpenDsp;
 
   @override
   Widget build(BuildContext context) {
@@ -847,7 +1013,7 @@ class _ModePillsRow extends StatelessWidget {
             onTap: canRepeat ? player.cycleRepeatMode : null,
           ),
         ),
-        const SizedBox(width: 8),
+        const SizedBox(width: 6),
         Expanded(
           child: _ModePill(
             icon: isLyricsVisible ? Icons.lyrics : Icons.lyrics_outlined,
@@ -857,7 +1023,17 @@ class _ModePillsRow extends StatelessWidget {
             onTap: onToggleLyrics,
           ),
         ),
-        const SizedBox(width: 8),
+        const SizedBox(width: 6),
+        Expanded(
+          child: _ModePill(
+            icon: Icons.tune_rounded,
+            label: 'DSP',
+            active: isDspActive,
+            compact: compact,
+            onTap: onOpenDsp,
+          ),
+        ),
+        const SizedBox(width: 6),
         Expanded(
           child: _ModePill(
             icon: Icons.shuffle_rounded,

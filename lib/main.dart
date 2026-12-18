@@ -12,7 +12,9 @@ import 'screens/splash_screen.dart';
 import 'services/app_settings.dart';
 import 'services/audio_player_handler.dart';
 import 'services/custom_audio_handler.dart';
+import 'services/cyber_workshop_service.dart';
 import 'services/db_helper.dart';
+import 'services/dsp_settings_controller.dart';
 import 'services/overlay_service.dart';
 import 'theme/theme_controller.dart';
 import 'widgets/overlay_widget.dart';
@@ -41,6 +43,8 @@ Future<void> main() async {
   // Preferences are read before the first frame so the restored theme is the
   // one the splash screen already draws with.
   await AppSettings.instance.load();
+  await DspSettingsController.instance.load();
+  await CyberWorkshopService.instance.load();
 
   final CustomAudioHandler audioHandler = await _initializeAudioHandler();
 

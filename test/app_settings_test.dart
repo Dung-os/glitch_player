@@ -15,19 +15,19 @@ void main() {
     expect(s.notificationButtonEnabled(NotificationButton.shuffle), isTrue);
     expect(s.themeIntensity, ThemeIntensity.soft);
     expect(AppSettings.crossfadeMinSeconds, 0);
-    expect(AppSettings.crossfadeMaxSeconds, 5);
-    expect(s.crossfadeSeconds, inInclusiveRange(0, 5));
+    expect(AppSettings.crossfadeMaxSeconds, 10);
+    expect(s.crossfadeSeconds, inInclusiveRange(0, 10));
     expect(s.equalizerPreset, EqualizerPreset.flat);
     expect(s.fontPreset, AppFontPreset.shareTechMono);
     expect(s.coverSize, CoverSizePreset.medium);
     expect(s.uiOpacity, inInclusiveRange(0.4, 1.0));
   });
 
-  test('clamps crossfade (0..5), uiOpacity (0.4..1.0), toggles ThemeIntensity and resets cleanly', () async {
+  test('clamps crossfade (0..10), uiOpacity (0.4..1.0), toggles ThemeIntensity and resets cleanly', () async {
     final AppSettings s = AppSettings.instance;
 
     await s.setCrossfadeSeconds(99);
-    expect(s.crossfadeSeconds, 5);
+    expect(s.crossfadeSeconds, 10);
     await s.setCrossfadeSeconds(-3);
     expect(s.crossfadeSeconds, 0);
 

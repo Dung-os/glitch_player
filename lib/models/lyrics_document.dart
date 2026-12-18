@@ -80,6 +80,118 @@ class LyricsDocument {
     return lines[index];
   }
 
+  /// Formats [d] as a standard LRC timestamp `[mm:ss.xx]`.
+  ///
+  /// Negative durations are clamped to `[00:00.00]`.
+  static String formatTimestamp(Duration d) {
+    final int totalMs = d.isNegative ? 0 : d.inMilliseconds;
+    final int totalCentis = (totalMs + 5) ~/ 10;
+    final int minutes = totalCentis ~/ 6000;
+    final int seconds = (totalCentis % 6000) ~/ 100;
+    final int centis = totalCentis % 100;
+    final String mm = minutes.toString().padLeft(2, '0');
+    final String ss = seconds.toString().padLeft(2, '0');
+    final String xx = centis.toString().padLeft(2, '0');
+    return '[$mm:$ss.$xx]';
+  }
+
+  /// Returns a new [LyricsDocument] with every line shifted by [delta].
+  ///
+  /// Start times are clamped to `>= Duration.zero`, and each line's `end` is
+  /// guaranteed to stay strictly greater than its `start`.
+  LyricsDocument shifted(Duration delta) {
+    if (lines.isEmpty || delta == Duration.zero) {
+      return LyricsDocument(lines: List<LyricsLine>.unmodifiable(lines));
+    }
+
+    const Duration minSpan = Duration(milliseconds: 500);
+    final List<LyricsLine> shiftedLines = <LyricsLine>[];
+    for (final LyricsLine line in lines) {
+      final Duration rawStart = line.start + delta;
+      final Duration start = rawStart < Duration.zero ? Duration.zero : rawStart;
+      final Duration rawEnd = line.end + delta;
+      final Duration end = rawEnd > start ? rawEnd : start + minSpan;
+      shiftedLines.add(
+        LyricsLine(
+          start: start,
+          end: end,
+          text: line.text,
+        ),
+      );
+    }
+
+    return LyricsDocument(lines: List<LyricsLine>.unmodifiable(shiftedLines));
+  }
+
+  /// Serializes this document to standard LRC text with optional `[ti:...]`
+  /// and `[ar:...]` metadata headers.
+  String toLrc({String? title, String? artist}) {
+    final List<String> output = <String>[];
+    final String? cleanTitle = title?.trim();
+    if (cleanTitle != null && cleanTitle.isNotEmpty) {
+      output.add('[ti:$cleanTitle]');
+    }
+    final String? cleanArtist = artist?.trim();
+    if (cleanArtist != null && cleanArtist.isNotEmpty) {
+      output.add('[ar:$cleanArtist]');
+    }
+
+    for (final LyricsLine line in lines) {
+      final String text = line.text.trim();
+      if (text.isEmpty) continue;
+      output.add('${formatTimestamp(line.start)}$text');
+    }
+
+    return output.join('\n');
+  }
+
+  /// Builds a time-ordered [LyricsDocument] from raw timed entries.
+  ///
+  /// Empty lines are ignored, entries are sorted chronologically, and line end
+  /// boundaries are derived identically to [parse].
+  static LyricsDocument fromTimedEntries(
+    List<({Duration start, String text})> entries, {
+    Duration? trackDuration,
+  }) {
+    final List<({Duration start, String text})> cleaned =
+        <({Duration start, String text})>[];
+    for (final ({Duration start, String text}) entry in entries) {
+      final String text = entry.text
+          .replaceAll(_wordTag, '')
+          .replaceAll(RegExp(r'\s+'), ' ')
+          .trim();
+      if (text.isEmpty) continue;
+      final Duration start =
+          entry.start < Duration.zero ? Duration.zero : entry.start;
+      cleaned.add((start: start, text: text));
+    }
+
+    if (cleaned.isEmpty) return empty;
+
+    cleaned.sort(
+      (({Duration start, String text}) a, ({Duration start, String text}) b) =>
+          a.start.compareTo(b.start),
+    );
+
+    final List<LyricsLine> built = <LyricsLine>[];
+    for (int i = 0; i < cleaned.length; i++) {
+      final ({Duration start, String text}) current = cleaned[i];
+      final Duration start = current.start;
+      final Duration end;
+      if (i + 1 < cleaned.length) {
+        final Duration nextStart = cleaned[i + 1].start;
+        end = nextStart > start
+            ? nextStart
+            : _estimateEnd(start, current.text, trackDuration: trackDuration);
+      } else {
+        end = _estimateEnd(start, current.text, trackDuration: trackDuration);
+      }
+      built.add(LyricsLine(start: start, end: end, text: current.text));
+    }
+
+    return LyricsDocument(lines: List<LyricsLine>.unmodifiable(built));
+  }
+
   static final RegExp _lineTime =
       RegExp(r'^\[(\d{1,3}):(\d{1,2})(?:[.:](\d{1,3}))?\]');
   static final RegExp _metaTag = RegExp(r'^\[([a-zA-Z#]+)\s*:\s*(.*)\]$');

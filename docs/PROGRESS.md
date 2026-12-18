@@ -10,7 +10,31 @@
 
 ---
 
-## 0. Итерация 2026-12-16 — новая иконка, шторка без перезапусков и фикс двойного островка
+## 0. Итерация 2026-12-19 (Stage 5: DSP Studio, Глитч-Волна + DB v4, LRC-редактор, Dotify UX и Кибер-Мастерская)
+
+Масштабное функциональное обновление `glitch_player` по итогам разбора Dotify, строго в кибердек/ретро-глитч эстетике (`NeonColors`, `AppType`, `TerminalButton`, 4 темы + Soft/Contrast) с сохранением всех архитектурных инвариантов.
+
+- **DSP Studio + 60fps Глитч-Визуализатор (`lib/models/dsp_profile.dart`, `lib/services/dsp_filter_builder.dart`, `lib/services/dsp_settings_controller.dart`, `lib/widgets/glitch_spectrum_visualizer.dart`, `lib/widgets/dsp_studio_sheet.dart`, `lib/services/custom_audio_handler.dart`)**:
+  - 10-полосный EQ (`31Hz..16kHz`, `-12..+12 dB`) + встроенные пресеты (`Flat`, `Cyber Bass`, `Vocal`, `Highs`, `Nightcore`) + сохранение/удаление пользовательских профилей (`+` / «Запомнить профиль»).
+  - Скорость/Pitch (`Slowed 0.85x`, `Default 1.0x`, `Speed 1.2x`, `Nightcore 1.25x`, слайдер `0.50x..2.00x` + `Pitch Lock`).
+  - Пространственный звук (`Normal / 8D / 16D` через `apulsator`) + `Reverb` (`0..100%` через `aecho`) на реальных фильтрах `libmpv` `af`.
+  - 60fps `CustomPainter`-визуализатор спектра в `RepaintBoundary` с пиковыми сегментами и хроматическим глитчем.
+- **Умная «Глитч-Волна» + DB v4 + Уровень слушателя (`lib/services/db_helper.dart`, `lib/models/smart_mix.dart`, `lib/services/glitch_wave_engine.dart`, `lib/widgets/glitch_wave_section.dart`, `lib/widgets/listener_level_card.dart`)**:
+  - Безопасная миграция `DbHelper` v3 → v4: таблица `dislikes` + поля `track_duration_ms`, `completed`, `hour_of_day` в `play_history`.
+  - Движок `GlitchWaveEngine`: **«Моя Глитч-Волна»**, **«Для вас»**, **«Ночной вайб»** (21:00–05:00), **«Забытые хиты»** (≥14 дней), **«Вкус по треку»**, **«Похоже на…»**, анти-кластеризация артистов, жёсткое исключение дизлайков и `STREAM / YANDEX`.
+  - Кнопка `💔` Дизлайк в `PlayerScreen` (исключает трек и переходит к следующему), карточка кибер-ранга и уровня `ListenerLevelCard` в `AnalyticsScreen` и вкладке ХАБ, расширен кроссфейд **0–10 сек**.
+- **Визуальный LRC-редактор Караоке + Офлайн `.lrc` (`lib/models/lyrics_document.dart`, `lib/services/local_lrc_service.dart`, `lib/services/lyrics_service.dart`, `lib/screens/lrc_editor_screen.dart`, `lib/widgets/lyrics_panel.dart`)**:
+  - Режим `[ SYNC ]` / `[ + РАЗМЕТИТЬ ТЕКСТ ]` поверх `LyricsPanel`: редактирование сырого текста → **Tap-to-Sync** в такт музыке → глобальный сдвиг `±0.2с / ±0.5с` → сохранение в локальный `.lrc` (`LocalLrcService`) с офлайн-приоритетом перед LRCLIB.
+- **Dotify-навигация, Медиатека, Поиск и Кибер-Мастерская (`lib/screens/home_screen.dart`, `lib/screens/search_screen.dart`, `lib/widgets/library_grid_view.dart`, `lib/services/cyber_workshop_service.dart`, `lib/widgets/cyber_workshop_sheet.dart`, `lib/widgets/mini_player.dart`, `lib/screens/player_screen.dart`, `lib/screens/settings_screen.dart`)**:
+  - 4-вкладочная нижняя навигация (`ГЛАВНАЯ`, `МЕДИАТЕКА`, `ПОИСК`, `ХАБ`).
+  - `LibraryGridView`: вкладки `Все / Плейлисты / Альбомы / Исполнители`, шторка сортировки `↑↓`, 2-колоночная сетка `Любимые / Скачанные / Плейлисты`.
+  - `SearchScreen`: мультивыбор источников (`Локальные / Онлайн Jamendo / Яндекс`), фильтры, история поиска, скачивание Jamendo в офлайн.
+  - `CyberWorkshopService`: адаптивный акцент из обложки трека, кастомные обои плеера с блюром, свайп-жесты по обложке/вниз, компактный/полный `MiniPlayer`, экспорт/импорт конфига в JSON.
+- **Проверки**: `dart analyze` (**No issues found!** по всем 28 файлам), `flutter test` (**55/55 passed**: 19 прежних + 36 новых), `flutter build apk --debug` (JDK 21), установка и живой запуск на Poco F6 Pro (`-s 2fd6cea5`, 0 ошибок в `logcat`).
+
+---
+
+## 0a. Итерация 2026-12-16 — новая иконка, шторка без перезапусков и фикс двойного островка
 
 - **Новая иконка приложения (`assets/icon/app_icon.png` + `flutter_launcher_icons`)**: заменили старую пиксельную ноту на минималистичный кибердек-знак (4 вертикальных слайса Play с хроматическим цианово-малиновым срезом на матовом `#090A0F` фоне); обновили монохромную статус-иконку `ic_stat_glitch.xml` под тот же символ.
 - **Убран конфликт двух островков на HyperOS**: `AppSettings.overlayAutoShow` (ключ `settings.overlay_auto_show_v2`) выключен по умолчанию, так как HyperOS OS3.0 / Android 16 рисует системный HyperIsland от `MediaSession`; при выключении оверлея `OverlayController` сразу скрывает активное окно.

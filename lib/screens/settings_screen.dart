@@ -11,12 +11,15 @@ import '../services/artwork_service.dart';
 import '../services/audio_player_handler.dart';
 import '../services/db_helper.dart';
 import '../services/download_service.dart';
+import '../services/dsp_settings_controller.dart';
 import '../services/library_cache_service.dart';
 import '../services/notification_art_service.dart';
 import '../services/overlay_service.dart';
 import '../theme/app_theme.dart';
 import '../theme/theme_controller.dart';
 import '../widgets/atmosphere.dart';
+import '../widgets/cyber_workshop_sheet.dart';
+import '../widgets/dsp_studio_sheet.dart';
 import '../widgets/terminal_button.dart';
 
 /// `[ SETTINGS ]` — аудио, внешний вид, библиотека и системные параметры.
@@ -382,6 +385,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
         ],
       1 => <Widget>[
           _themeSection(colors),
+          _workshopSection(colors),
           _opacitySection(colors),
           _fontSection(colors),
           _coverSizeSection(colors),
@@ -613,7 +617,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
         _row(
           colors: colors,
           label: 'КРОССФЕЙД: $valueLabel',
-          subtitle: 'ПЛАВНЫЙ ПЕРЕХОД МЕЖДУ ТРЕКАМИ (0–5 С)',
+          subtitle: 'ПЛАВНЫЙ ПЕРЕХОД МЕЖДУ ТРЕКАМИ (0–10 С)',
           trailing: Row(
             mainAxisSize: MainAxisSize.min,
             children: <Widget>[
@@ -678,10 +682,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
   Widget _equalizerSection(NeonColors colors) {
     return _section(
       colors: colors,
-      title: 'ЭКВАЛАЙЗЕР',
+      title: 'ЭКВАЛАЙЗЕР И DSP STUDIO',
       children: <Widget>[
         Padding(
-          padding: const EdgeInsets.fromLTRB(14, 12, 14, 12),
+          padding: const EdgeInsets.fromLTRB(14, 12, 14, 10),
           child: Wrap(
             spacing: 8,
             runSpacing: 8,
@@ -691,9 +695,55 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 colors: colors,
                 label: _eqLabel(preset),
                 selected: selected,
-                onTap: () => unawaited(_settings.setEqualizerPreset(preset)),
+                onTap: () {
+                  unawaited(_settings.setEqualizerPreset(preset));
+                  final String dspId = switch (preset) {
+                    EqualizerPreset.flat => 'flat',
+                    EqualizerPreset.bass => 'cyber_bass',
+                    EqualizerPreset.vocal => 'vocal',
+                  };
+                  unawaited(DspSettingsController.instance.selectProfile(dspId));
+                },
               );
             }).toList(growable: false),
+          ),
+        ),
+        _row(
+          colors: colors,
+          label: '10-ПОЛОСНЫЙ EQ / 8D / SPEED / REVERB',
+          subtitle: 'ОТКРЫТЬ ПОЛНУЮ ШТОРКУ DSP STUDIO С ВИЗУАЛИЗАТОРОМ',
+          last: true,
+          trailing: TerminalButton(
+            label: '[ DSP STUDIO ]',
+            compact: true,
+            onPressed: () {
+              unawaited(
+                DspStudioSheet.show(
+                  context,
+                  isPlayingListenable: ValueNotifier<bool>(true),
+                ),
+              );
+            },
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _workshopSection(NeonColors colors) {
+    return _section(
+      colors: colors,
+      title: 'КИБЕР-МАСТЕРСКАЯ',
+      children: <Widget>[
+        _row(
+          colors: colors,
+          label: 'КАСТОМИЗАЦИЯ И ЖЕСТЫ',
+          subtitle: 'АДАПТИВНЫЙ АКЦЕНТ, ОБОИ ПЛЕЕРА, СТИЛЬ МИНИ-ПЛЕЕРА, ЭКСПОРТ JSON',
+          last: true,
+          trailing: TerminalButton(
+            label: '[ ОТКРЫТЬ ]',
+            compact: true,
+            onPressed: () => unawaited(CyberWorkshopSheet.show(context)),
           ),
         ),
       ],

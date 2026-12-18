@@ -21,6 +21,7 @@ class LyricsPanel extends StatelessWidget {
     required this.status,
     required this.onSeek,
     this.duration,
+    this.onEditLyrics,
   });
 
   final LyricsDocument document;
@@ -30,6 +31,7 @@ class LyricsPanel extends StatelessWidget {
   final LyricsDisplayState status;
   final ValueChanged<Duration> onSeek;
   final Duration? duration;
+  final VoidCallback? onEditLyrics;
 
   @override
   Widget build(BuildContext context) {
@@ -95,14 +97,40 @@ class LyricsPanel extends StatelessWidget {
                         ),
                       ),
                       const SizedBox(width: 7),
-                      Text(
-                        'LRCLIB',
-                        style: AppType.mono(
-                          size: 7,
-                          color: colors.accentPink.withValues(alpha: 0.38),
-                          letterSpacing: 0.9,
+                      if (onEditLyrics != null)
+                        GestureDetector(
+                          onTap: onEditLyrics,
+                          behavior: HitTestBehavior.opaque,
+                          child: Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 5,
+                              vertical: 1.5,
+                            ),
+                            decoration: BoxDecoration(
+                              border: Border.all(
+                                color: colors.accentCyan.withValues(alpha: 0.48),
+                              ),
+                              color: colors.accentCyan.withValues(alpha: 0.1),
+                            ),
+                            child: Text(
+                              '[ SYNC ]',
+                              style: AppType.mono(
+                                size: 7,
+                                color: colors.accentCyan,
+                                letterSpacing: 0.9,
+                              ),
+                            ),
+                          ),
+                        )
+                      else
+                        Text(
+                          'LRCLIB',
+                          style: AppType.mono(
+                            size: 7,
+                            color: colors.accentPink.withValues(alpha: 0.38),
+                            letterSpacing: 0.9,
+                          ),
                         ),
-                      ),
                     ],
                   ),
                   const SizedBox(height: 3),
@@ -191,6 +219,27 @@ class LyricsPanel extends StatelessWidget {
               letterSpacing: 1.1,
             ),
           ),
+          if (onEditLyrics != null) ...<Widget>[
+            const SizedBox(height: 8),
+            GestureDetector(
+              onTap: onEditLyrics,
+              child: Container(
+                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                decoration: BoxDecoration(
+                  color: colors.accentCyan.withValues(alpha: 0.14),
+                  border: Border.all(color: colors.accentCyan),
+                ),
+                child: Text(
+                  '[ + РАЗМЕТИТЬ ТЕКСТ ]',
+                  style: AppType.mono(
+                    size: 8.5,
+                    color: colors.accentCyan,
+                    letterSpacing: 1,
+                  ),
+                ),
+              ),
+            ),
+          ],
         ],
       ),
     );

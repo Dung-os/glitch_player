@@ -31,7 +31,7 @@ class AppSettings extends ChangeNotifier {
   static final AppSettings instance = AppSettings._();
 
   static const int crossfadeMinSeconds = 0;
-  static const int crossfadeMaxSeconds = 5;
+  static const int crossfadeMaxSeconds = 10;
   static const double uiOpacityMin = 0.4;
   static const double uiOpacityMax = 1.0;
 

@@ -11,6 +11,8 @@ import '../models/song_model.dart';
 import '../theme/app_theme.dart';
 import 'app_settings.dart';
 import 'db_helper.dart';
+import 'dsp_filter_builder.dart';
+import 'dsp_settings_controller.dart';
 import 'notification_art_service.dart';
 import 'overlay_service.dart';
 
@@ -98,6 +100,7 @@ class CustomAudioHandler extends BaseAudioHandler {
     _applyGapless();
     _applyEqualizer();
     AppSettings.instance.addListener(_handleSettingsChanged);
+    DspSettingsController.instance.addListener(_applyEqualizer);
   }
 
   // --- media_kit engine -----------------------------------------------------
@@ -665,22 +668,41 @@ class CustomAudioHandler extends BaseAudioHandler {
     _broadcastState();
   }
 
-  /// Applies the selected equalizer preset to libmpv via its `af` filter chain.
+  /// Applies the 10-band DSP Studio profile (EQ + Spatial 8D/16D + Reverb),
+  /// playback speed, and pitch correction to libmpv.
   void _applyEqualizer() {
-    final PlatformPlayer? platform = _player.platform;
-    if (platform is! NativePlayer) return;
-    final String filter = switch (AppSettings.instance.equalizerPreset) {
+    final DspSettingsController dsp = DspSettingsController.instance;
+    final String dspFilter = dsp.buildCurrentFilterGraph();
+    final String legacyFilter = switch (AppSettings.instance.equalizerPreset) {
       EqualizerPreset.flat => '',
       EqualizerPreset.bass =>
         'lavfi=[equalizer=f=60:width_type=o:width=1.5:g=6,equalizer=f=150:width_type=o:width=1.5:g=4]',
       EqualizerPreset.vocal =>
         'lavfi=[equalizer=f=1000:width_type=o:width=1.5:g=4,equalizer=f=3000:width_type=o:width=1.5:g=5,equalizer=f=120:width_type=o:width=1.5:g=-2]',
     };
+    final String filter = dspFilter.isNotEmpty
+        ? dspFilter
+        : (dsp.enabled ? legacyFilter : '');
+    final double speed =
+        dsp.enabled ? DspFilterBuilder.effectiveSpeed(dsp.playbackSpeed) : 1.0;
+    final bool preservePitch = !dsp.enabled || dsp.preservePitch;
+
     unawaited(() async {
       try {
+        await _player.setRate(speed);
+      } catch (error) {
+        debugPrint('[AUDIO] playback speed failed: $error');
+      }
+      final PlatformPlayer? platform = _player.platform;
+      if (platform is! NativePlayer) return;
+      try {
+        await platform.setProperty(
+          'audio-pitch-correction',
+          preservePitch ? 'yes' : 'no',
+        );
         await platform.setProperty('af', filter);
       } catch (error) {
-        debugPrint('[AUDIO] equalizer property failed: $error');
+        debugPrint('[AUDIO] DSP filter property failed: $error');
       }
     }());
   }
@@ -1067,6 +1089,7 @@ class CustomAudioHandler extends BaseAudioHandler {
   Future<void> disposePlayer() async {
     _disposed = true;
     AppSettings.instance.removeListener(_handleSettingsChanged);
+    DspSettingsController.instance.removeListener(_applyEqualizer);
     for (final StreamSubscription<dynamic> subscription in _subscriptions) {
       await subscription.cancel();
     }

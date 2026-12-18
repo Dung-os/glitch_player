@@ -5,7 +5,9 @@ import 'package:flutter/material.dart';
 import '../screens/player_screen.dart';
 import '../services/app_settings.dart';
 import '../services/audio_player_handler.dart';
+import '../services/cyber_workshop_service.dart';
 import '../theme/app_theme.dart';
+import 'artwork_thumb.dart';
 import 'terminal_button.dart';
 
 class MiniPlayer extends StatelessWidget {
@@ -24,11 +26,17 @@ class MiniPlayer extends StatelessWidget {
     final double opacity = AppSettings.instance.uiOpacity;
 
     return AnimatedBuilder(
-      animation: player,
+      animation: Listenable.merge(<Listenable>[
+        player,
+        CyberWorkshopService.instance,
+      ]),
       builder: (BuildContext context, Widget? _) {
         if (!player.hasTrack) return const SizedBox.shrink();
 
         final song = player.currentSong;
+        final bool isCompact =
+            CyberWorkshopService.instance.miniPlayerStyle ==
+                MiniPlayerStyle.compact;
 
         return GestureDetector(
           onTap: () {
@@ -41,7 +49,7 @@ class MiniPlayer extends StatelessWidget {
                 .then((_) => onPlayerClosed?.call());
           },
           child: Container(
-            height: 68,
+            height: isCompact ? 56 : 68,
             decoration: BoxDecoration(
               color: colors.bgOverlay.withValues(alpha: opacity),
               border: Border(
@@ -60,22 +68,33 @@ class MiniPlayer extends StatelessWidget {
             ),
             child: Row(
               children: <Widget>[
-                Container(
-                  width: 46,
-                  height: 46,
-                  margin: const EdgeInsets.only(left: 12, right: 12),
-                  decoration: BoxDecoration(
-                    border: Border.all(
-                      color: colors.accentCyan.withValues(alpha: 0.38),
-                    ),
-                    color: colors.bgOverlay.withValues(alpha: 0.7 * opacity),
-                  ),
-                  child: Center(
-                    child: Text(
-                      colors.isBlackwall ? '壁' : '音',
-                      style: AppType.pixel(size: 22, color: colors.accentCyan),
-                    ),
-                  ),
+                Padding(
+                  padding: const EdgeInsets.only(left: 12, right: 12),
+                  child: song != null
+                      ? ArtworkThumb(
+                          songId: song.id,
+                          size: isCompact ? 38 : 46,
+                          active: player.isPlaying,
+                        )
+                      : Container(
+                          width: isCompact ? 38 : 46,
+                          height: isCompact ? 38 : 46,
+                          decoration: BoxDecoration(
+                            border: Border.all(
+                              color: colors.accentCyan.withValues(alpha: 0.38),
+                            ),
+                            color: colors.bgOverlay.withValues(alpha: 0.7 * opacity),
+                          ),
+                          child: Center(
+                            child: Text(
+                              colors.isBlackwall ? '壁' : '音',
+                              style: AppType.pixel(
+                                size: isCompact ? 18 : 22,
+                                color: colors.accentCyan,
+                              ),
+                            ),
+                          ),
+                        ),
                 ),
                 Expanded(
                   child: Column(
@@ -110,30 +129,32 @@ class MiniPlayer extends StatelessWidget {
                 Row(
                   mainAxisSize: MainAxisSize.min,
                   children: <Widget>[
-                    TerminalIconButton(
-                      icon: Icons.shuffle,
-                      tooltip: 'Shuffle',
-                      size: 28,
-                      iconSize: 16,
-                      active: player.isShuffleEnabled,
-                      inactiveColor: colors.textSecondary,
-                      onPressed: player.toggleShuffleMode,
-                    ),
-                    const SizedBox(width: 4),
-                    TerminalIconButton(
-                      icon: Icons.skip_previous,
-                      tooltip: 'Previous',
-                      size: 28,
-                      iconSize: 17,
-                      inactiveColor: colors.textSecondary,
-                      onPressed: () => unawaited(player.previous()),
-                    ),
-                    const SizedBox(width: 4),
+                    if (!isCompact) ...<Widget>[
+                      TerminalIconButton(
+                        icon: Icons.shuffle,
+                        tooltip: 'Shuffle',
+                        size: 28,
+                        iconSize: 16,
+                        active: player.isShuffleEnabled,
+                        inactiveColor: colors.textSecondary,
+                        onPressed: player.toggleShuffleMode,
+                      ),
+                      const SizedBox(width: 4),
+                      TerminalIconButton(
+                        icon: Icons.skip_previous,
+                        tooltip: 'Previous',
+                        size: 28,
+                        iconSize: 17,
+                        inactiveColor: colors.textSecondary,
+                        onPressed: () => unawaited(player.previous()),
+                      ),
+                      const SizedBox(width: 4),
+                    ],
                     TerminalIconButton(
                       icon: player.isPlaying ? Icons.pause : Icons.play_arrow,
                       tooltip: player.isPlaying ? 'Pause' : 'Play',
-                      size: 36,
-                      iconSize: 21,
+                      size: isCompact ? 34 : 36,
+                      iconSize: isCompact ? 20 : 21,
                       prominent: true,
                       active: player.isPlaying,
                       onPressed: () => unawaited(player.togglePlay()),
@@ -147,18 +168,20 @@ class MiniPlayer extends StatelessWidget {
                       inactiveColor: colors.textSecondary,
                       onPressed: () => unawaited(player.next()),
                     ),
-                    const SizedBox(width: 4),
-                    TerminalIconButton(
-                      icon: player.repeatMode == AudioRepeatMode.one
-                          ? Icons.repeat_one
-                          : Icons.repeat,
-                      tooltip: 'Repeat',
-                      size: 28,
-                      iconSize: 16,
-                      active: player.isRepeatEnabled,
-                      inactiveColor: colors.textSecondary,
-                      onPressed: player.cycleRepeatMode,
-                    ),
+                    if (!isCompact) ...<Widget>[
+                      const SizedBox(width: 4),
+                      TerminalIconButton(
+                        icon: player.repeatMode == AudioRepeatMode.one
+                            ? Icons.repeat_one
+                            : Icons.repeat,
+                        tooltip: 'Repeat',
+                        size: 28,
+                        iconSize: 16,
+                        active: player.isRepeatEnabled,
+                        inactiveColor: colors.textSecondary,
+                        onPressed: player.cycleRepeatMode,
+                      ),
+                    ],
                     const SizedBox(width: 10),
                   ],
                 ),

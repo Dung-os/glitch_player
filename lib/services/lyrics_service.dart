@@ -3,6 +3,8 @@ import 'dart:convert';
 
 import 'package:http/http.dart' as http;
 
+import 'local_lrc_service.dart';
+
 /// Fetches time-synced lyrics from the public LRCLIB API.
 ///
 /// The service is deliberately fail-soft: network errors, malformed payloads,
@@ -67,5 +69,30 @@ abstract final class LyricsService {
     } finally {
       if (ownsClient) httpClient.close();
     }
+  }
+
+  /// Resolves time-synced LRC lyrics with offline-first priority:
+  /// 1. Checks [LocalLrcService.loadLrc] (app-managed `.lrc`, then audio sidecar).
+  /// 2. Falls back to remote [fetchSyncedLyrics] from LRCLIB if nothing local
+  ///    is available.
+  static Future<String?> resolveSyncedLyrics({
+    required String trackName,
+    required String artistName,
+    String? audioFilePath,
+    http.Client? client,
+  }) async {
+    final String? local = await LocalLrcService.loadLrc(
+      artist: artistName,
+      title: trackName,
+      audioFilePath: audioFilePath,
+    );
+    if (local != null && local.trim().isNotEmpty) {
+      return local;
+    }
+    return fetchSyncedLyrics(
+      trackName: trackName,
+      artistName: artistName,
+      client: client,
+    );
   }
 }

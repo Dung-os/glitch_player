@@ -8,20 +8,33 @@ import 'package:flutter/material.dart';
 import 'package:on_audio_query/on_audio_query.dart';
 import 'package:permission_handler/permission_handler.dart';
 
+import '../models/playlist_model.dart';
+import '../models/smart_mix.dart';
 import '../models/song_model.dart';
 import '../services/app_settings.dart';
 import '../services/audio_player_handler.dart';
+import '../services/cyber_workshop_service.dart';
 import '../services/db_helper.dart';
 import '../services/desktop_library_service.dart';
+import '../services/download_service.dart';
+import '../services/glitch_wave_engine.dart';
 import '../services/library_cache_service.dart';
 import '../theme/app_theme.dart';
 import '../theme/theme_controller.dart';
 import '../widgets/atmosphere.dart';
+import '../widgets/cyber_workshop_sheet.dart';
+import '../widgets/dsp_studio_sheet.dart';
+import '../widgets/glitch_wave_section.dart';
+import '../widgets/library_grid_view.dart';
+import '../widgets/listener_level_card.dart';
 import '../widgets/mini_player.dart';
+import '../widgets/playlist_dialogs.dart';
 import '../widgets/terminal_button.dart';
 import 'analytics_screen.dart';
 import 'player_screen.dart';
+import 'playlist_detail_screen.dart';
 import 'playlists_screen.dart';
+import 'search_screen.dart';
 import 'settings_screen.dart';
 
 class HomeScreen extends StatefulWidget {
@@ -46,9 +59,11 @@ class _HomeScreenState extends State<HomeScreen> {
   List<_AlbumEntry> _albums = <_AlbumEntry>[];
   List<_ArtistEntry> _artists = <_ArtistEntry>[];
 
-  int _currentTab = 0;
+  int _navIndex = 0; // 0: Главная, 1: Медиатека, 2: Поиск, 3: Хаб
+  int _currentTab = 0; // 0: Wave, 1: Tracks, 2: Albums, 3: Artists, 4: Favorites
   String? _filterAlbum;
   String? _filterArtist;
+  bool _filterDownloaded = false;
 
   bool _isLoading = true;
   bool _hasPermission = false;
@@ -56,9 +71,21 @@ class _HomeScreenState extends State<HomeScreen> {
   /// Keys from [DbHelper.getFavoriteKeys] (`id|path`), so every row can draw a
   /// filled or hollow heart without one query per item.
   Set<String> _favoriteKeys = <String>{};
+  Set<String> _dislikedKeys = <String>{};
 
   /// Rows of the FAVORITES tab (stored independently of the current library).
   List<Song> _favoriteSongs = <Song>[];
+  List<Playlist> _playlists = <Playlist>[];
+  Map<String, TrackPlaySignal> _signals = <String, TrackPlaySignal>{};
+  List<RecentPlayEntry> _recentPlays = <RecentPlayEntry>[];
+  ListenerLevelStats _levelStats = ListenerLevelStats.fromCounts(
+    totalPlays: 0,
+    completedPlays: 0,
+    totalListenedMs: 0,
+  );
+  String? _downloadDirectory;
+  late final ValueNotifier<bool> _isPlayingNotifier =
+      ValueNotifier<bool>(widget.player.isPlaying);
 
   /// Root folder of the desktop library (`null` until one is picked/found).
   String? _libraryPath;
@@ -75,6 +102,7 @@ class _HomeScreenState extends State<HomeScreen> {
   @override
   void initState() {
     super.initState();
+    widget.player.addListener(_syncPlayingNotifier);
     if (_usesSystemMediaStore) {
       try {
         _notificationClickSub = AudioService.notificationClicked.listen((
@@ -91,8 +119,14 @@ class _HomeScreenState extends State<HomeScreen> {
     _init();
   }
 
+  void _syncPlayingNotifier() {
+    _isPlayingNotifier.value = widget.player.isPlaying;
+  }
+
   @override
   void dispose() {
+    widget.player.removeListener(_syncPlayingNotifier);
+    _isPlayingNotifier.dispose();
     _notificationClickSub?.cancel();
     super.dispose();
   }
@@ -104,7 +138,7 @@ class _HomeScreenState extends State<HomeScreen> {
             builder: (_) => PlayerScreen(player: widget.player),
           ),
         )
-        .then((_) => _refreshFavorites());
+        .then((_) => _refreshHubData());
   }
 
   void _openSettings() {
@@ -191,7 +225,7 @@ class _HomeScreenState extends State<HomeScreen> {
   }
 
   Future<void> _init() async {
-    await _refreshFavorites();
+    await _refreshHubData();
 
     if (!_usesSystemMediaStore) {
       await _loadDesktopLibrary();
@@ -218,6 +252,37 @@ class _HomeScreenState extends State<HomeScreen> {
     });
   }
 
+  Future<void> _refreshHubData() async {
+    await _refreshFavorites();
+    try {
+      final List<Playlist> playlists = await DbHelper.instance.getPlaylists();
+      final Set<String> disliked = await DbHelper.instance.getDislikedKeys();
+      final Map<String, TrackPlaySignal> signals =
+          await DbHelper.instance.getListeningSignals();
+      final List<RecentPlayEntry> recent =
+          await DbHelper.instance.getRecentPlays(limit: 24);
+      final ListenerLevelStats level =
+          await DbHelper.instance.getListenerLevelStats();
+      String? downloadDir;
+      try {
+        downloadDir = await DownloadService.resolveDownloadDirectory();
+      } catch (_) {
+        downloadDir = AppSettings.instance.downloadDirectory;
+      }
+      if (!mounted) return;
+      setState(() {
+        _playlists = playlists;
+        _dislikedKeys = disliked;
+        _signals = signals;
+        _recentPlays = recent;
+        _levelStats = level;
+        _downloadDirectory = downloadDir;
+      });
+    } catch (error) {
+      debugPrint('[HOME] hub data load failed: $error');
+    }
+  }
+
   Future<void> _refreshFavorites() async {
     try {
       final Set<String> keys = await DbHelper.instance.getFavoriteKeys();
@@ -236,9 +301,57 @@ class _HomeScreenState extends State<HomeScreen> {
     try {
       final bool isFav = await DbHelper.instance.toggleFavorite(song);
       widget.player.notifyFavoriteChanged(song, isFav);
-      await _refreshFavorites();
+      await _refreshHubData();
     } catch (error) {
       debugPrint('[HOME] favorite toggle failed: $error');
+    }
+  }
+
+  Future<void> _createPlaylistFromHub() async {
+    final String? name = await showPlaylistNameDialog(context);
+    if (name == null || name.trim().isEmpty) return;
+    try {
+      await DbHelper.instance.createPlaylist(name.trim());
+      await _refreshHubData();
+    } catch (error) {
+      debugPrint('[HOME] create playlist failed: $error');
+    }
+  }
+
+  Future<void> _openPlaylist(Playlist playlist) async {
+    await Navigator.of(context).push<void>(
+      MaterialPageRoute<void>(
+        builder: (_) => PlaylistDetailScreen(
+          player: widget.player,
+          playlist: playlist,
+        ),
+      ),
+    );
+    await _refreshHubData();
+  }
+
+  Future<void> _playPlaylistQuick(Playlist playlist) async {
+    try {
+      final List<PlaylistSong> tracks =
+          await DbHelper.instance.getSongsForPlaylist(playlist.id);
+      final List<Song> playable =
+          tracks.where((Song s) => s.path.trim().isNotEmpty).toList();
+      if (playable.isEmpty || !mounted) {
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: Text(
+                'В ПЛЕЙЛИСТЕ НЕТ ЛОКАЛЬНЫХ ТРЕКОВ',
+                style: AppType.mono(size: 10),
+              ),
+            ),
+          );
+        }
+        return;
+      }
+      _playSong(0, playable);
+    } catch (error) {
+      debugPrint('[HOME] quick play playlist failed: $error');
     }
   }
 
@@ -454,11 +567,17 @@ class _HomeScreenState extends State<HomeScreen> {
   }
 
   void _openSearch() {
-    final displayList = _getFilteredSongs();
-    showSearch(context: context, delegate: GlitchSearchDelegate(displayList, (index) => _playSong(index, displayList)));
+    setState(() => _navIndex = 2);
   }
 
   List<Song> _getFilteredSongs() {
+    if (_filterDownloaded) {
+      final String dir = (_downloadDirectory ?? '').trim().toLowerCase();
+      if (dir.isEmpty) return const <Song>[];
+      return _songs
+          .where((Song s) => s.path.toLowerCase().startsWith(dir))
+          .toList();
+    }
     if (_filterAlbum != null) {
       return _songs.where((s) => s.album == _filterAlbum).toList();
     }
@@ -472,165 +591,498 @@ class _HomeScreenState extends State<HomeScreen> {
     setState(() {
       _filterAlbum = null;
       _filterArtist = null;
+      _filterDownloaded = false;
     });
   }
 
   @override
   Widget build(BuildContext context) {
     final NeonColors colors = context.neonColors;
-    final isFiltered = _filterAlbum != null || _filterArtist != null;
+    final bool isFiltered =
+        _filterAlbum != null || _filterArtist != null || _filterDownloaded;
 
     return Scaffold(
       backgroundColor: Theme.of(context).scaffoldBackgroundColor,
       body: Stack(
         fit: StackFit.expand,
-        children: [
+        children: <Widget>[
           const AtmosphereBackground(showGrid: false, subtle: true),
           SafeArea(
             child: Column(
-              children: [
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(20, 14, 20, 12),
-                  child: Row(
-                    children: [
-                      Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text(
-                              'GLITCH//PLAYER',
-                              style: AppType.pixel(
-                                size: 34,
-                                height: 0.9,
-                                color: colors.textPrimary,
-                                letterSpacing: 1.4,
-                                shadows: [
-                                  Shadow(color: colors.accentCyan.withValues(alpha: 0.25), blurRadius: 10),
-                                ],
+              children: <Widget>[
+                if (_navIndex == 0) ...<Widget>[
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(20, 14, 20, 10),
+                    child: Row(
+                      children: <Widget>[
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: <Widget>[
+                              Text(
+                                'GLITCH//PLAYER',
+                                style: AppType.pixel(
+                                  size: 32,
+                                  height: 0.9,
+                                  color: colors.textPrimary,
+                                  letterSpacing: 1.4,
+                                  shadows: <Shadow>[
+                                    Shadow(
+                                      color: colors.accentCyan
+                                          .withValues(alpha: 0.25),
+                                      blurRadius: 10,
+                                    ),
+                                  ],
+                                ),
                               ),
-                            ),
-                            const SizedBox(height: 3),
-                            Text(
-                              isFiltered 
-                                ? 'FILTER: ${_filterAlbum ?? _filterArtist}'
-                                : 'LOCAL AUDIO INTERFACE // 音楽',
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: AppType.mono(
-                                size: 8,
-                                color: isFiltered ? colors.accentCyan : colors.accentPink.withValues(alpha: 0.7),
-                                letterSpacing: 1.5,
+                              const SizedBox(height: 3),
+                              Text(
+                                isFiltered
+                                    ? 'FILTER: ${_filterDownloaded ? 'СКАЧАННЫЕ' : (_filterAlbum ?? _filterArtist)}'
+                                    : 'CYBERDECK AUDIO // 音楽',
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: AppType.mono(
+                                  size: 8,
+                                  color: isFiltered
+                                      ? colors.accentCyan
+                                      : colors.accentPink
+                                          .withValues(alpha: 0.7),
+                                  letterSpacing: 1.5,
+                                ),
                               ),
+                            ],
+                          ),
+                        ),
+                        TerminalIconButton(
+                          icon: Icons.brightness_6,
+                          tooltip: 'Change Theme',
+                          size: 36,
+                          iconSize: 18,
+                          onPressed: () => widget.themeController.cycleTheme(),
+                        ),
+                        const SizedBox(width: 6),
+                        TerminalIconButton(
+                          icon: Icons.graphic_eq_rounded,
+                          tooltip: 'DSP Studio',
+                          size: 36,
+                          iconSize: 18,
+                          onPressed: () => unawaited(
+                            DspStudioSheet.show(
+                              context,
+                              isPlayingListenable: _isPlayingNotifier,
                             ),
-                          ],
+                          ),
+                        ),
+                        const SizedBox(width: 6),
+                        TerminalIconButton(
+                          icon: Icons.tune,
+                          tooltip: 'Settings',
+                          size: 36,
+                          iconSize: 18,
+                          onPressed: _openSettings,
+                        ),
+                      ],
+                    ),
+                  ),
+                  Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 20),
+                    child: SingleChildScrollView(
+                      scrollDirection: Axis.horizontal,
+                      child: Row(
+                        children: <Widget>[
+                          _buildTab(0, '[ WAVE ]'),
+                          const SizedBox(width: 8),
+                          _buildTab(1, '[ TRACKS ]'),
+                          const SizedBox(width: 8),
+                          _buildTab(2, '[ ALBUMS ]'),
+                          const SizedBox(width: 8),
+                          _buildTab(3, '[ ARTISTS ]'),
+                          const SizedBox(width: 8),
+                          _buildTab(4, '[ FAVORITES ]'),
+                        ],
+                      ),
+                    ),
+                  ),
+                  if (isFiltered && _currentTab == 1)
+                    Padding(
+                      padding:
+                          const EdgeInsets.only(top: 10, left: 20, right: 20),
+                      child: Align(
+                        alignment: Alignment.centerLeft,
+                        child: TerminalButton(
+                          label: '[ RESET FILTER ]',
+                          compact: true,
+                          filled: false,
+                          onPressed: _resetFilters,
                         ),
                       ),
-                      
-                      TerminalIconButton(
-                        icon: Icons.brightness_6,
-                        tooltip: 'Change Theme',
-                        size: 36,
-                        iconSize: 18,
-                        onPressed: () => widget.themeController.cycleTheme(),
-                      ),
-                      const SizedBox(width: 6),
-                      
-                      TerminalIconButton(
-                        icon: Icons.search,
-                        tooltip: 'Search',
-                        size: 36,
-                        iconSize: 18,
-                        onPressed: _openSearch,
-                      ),
-                      const SizedBox(width: 6),
+                    ),
+                  const SizedBox(height: 10),
+                  Container(
+                    height: 1,
+                    margin: const EdgeInsets.symmetric(horizontal: 20),
+                    color: colors.hairline,
+                  ),
+                ],
+                Expanded(
+                  child: AnimatedBuilder(
+                    animation: Listenable.merge(<Listenable>[
+                      widget.player,
+                      CyberWorkshopService.instance,
+                    ]),
+                    builder: (BuildContext context, Widget? _) {
+                      return _buildNavContent(colors, widget.player.hasTrack);
+                    },
+                  ),
+                ),
+                MiniPlayer(
+                  player: widget.player,
+                  onPlayerClosed: _refreshHubData,
+                ),
+                _buildBottomNavBar(colors),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
 
-                      TerminalIconButton(
-                        icon: Icons.analytics_outlined,
-                        tooltip: 'Analytics',
-                        size: 36,
-                        iconSize: 18,
-                        onPressed: () => Navigator.of(context).push(
-                          MaterialPageRoute(builder: (_) => const AnalyticsScreen()),
+  Widget _buildBottomNavBar(NeonColors colors) {
+    final double opacity = AppSettings.instance.uiOpacity;
+    const List<({IconData icon, IconData activeIcon, String label})> items =
+        <({IconData icon, IconData activeIcon, String label})>[
+      (icon: Icons.home_outlined, activeIcon: Icons.home, label: 'ГЛАВНАЯ'),
+      (
+        icon: Icons.folder_outlined,
+        activeIcon: Icons.folder,
+        label: 'МЕДИАТЕКА',
+      ),
+      (icon: Icons.search, activeIcon: Icons.search, label: 'ПОИСК'),
+      (
+        icon: Icons.hexagon_outlined,
+        activeIcon: Icons.hexagon,
+        label: 'ХАБ',
+      ),
+    ];
+
+    return Container(
+      height: 58,
+      decoration: BoxDecoration(
+        color: colors.bgOverlay.withValues(alpha: (0.88 * opacity).clamp(0.65, 0.96)),
+        border: Border(top: BorderSide(color: colors.hairline)),
+      ),
+      child: Row(
+        children: List<Widget>.generate(items.length, (int i) {
+          final bool active = _navIndex == i;
+          final item = items[i];
+          return Expanded(
+            child: InkWell(
+              onTap: () {
+                setState(() => _navIndex = i);
+                if (i == 1 || i == 3) {
+                  unawaited(_refreshHubData());
+                }
+              },
+              child: Column(
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: <Widget>[
+                  Icon(
+                    active ? item.activeIcon : item.icon,
+                    size: 20,
+                    color: active ? colors.accentCyan : colors.textSecondary,
+                  ),
+                  const SizedBox(height: 3),
+                  Text(
+                    item.label,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: AppType.mono(
+                      size: 8,
+                      color: active ? colors.accentCyan : colors.textSecondary,
+                      letterSpacing: 0.8,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          );
+        }),
+      ),
+    );
+  }
+
+  Widget _buildNavContent(NeonColors colors, bool hasMiniPlayer) {
+    if (_navIndex == 1) {
+      return LibraryGridView(
+        songs: _songs,
+        playlists: _playlists,
+        favoriteSongs: _favoriteSongs,
+        downloadDirectory: _downloadDirectory,
+        recentlyPlayedSongIds:
+            _recentPlays.map((RecentPlayEntry e) => e.songId).toList(),
+        bottomPadding: 16,
+        onOpenFavorites: () {
+          setState(() {
+            _navIndex = 0;
+            _currentTab = 4;
+          });
+        },
+        onOpenDownloaded: (List<Song> _) {
+          setState(() {
+            _filterDownloaded = true;
+            _filterAlbum = null;
+            _filterArtist = null;
+            _navIndex = 0;
+            _currentTab = 1;
+          });
+        },
+        onOpenPlaylist: (Playlist p) => unawaited(_openPlaylist(p)),
+        onPlayPlaylist: (Playlist p) => unawaited(_playPlaylistQuick(p)),
+        onOpenAlbum: (String album) {
+          setState(() {
+            _filterAlbum = album;
+            _filterArtist = null;
+            _filterDownloaded = false;
+            _navIndex = 0;
+            _currentTab = 1;
+          });
+        },
+        onOpenArtist: (String artist) {
+          setState(() {
+            _filterArtist = artist;
+            _filterAlbum = null;
+            _filterDownloaded = false;
+            _navIndex = 0;
+            _currentTab = 1;
+          });
+        },
+        onOpenSearch: _openSearch,
+        onCreatePlaylist: () => unawaited(_createPlaylistFromHub()),
+      );
+    }
+
+    if (_navIndex == 2) {
+      return SearchScreen(
+        songs: _songs,
+        playlists: _playlists,
+        favoriteKeys: _favoriteKeys,
+        player: widget.player,
+        onPlaySongs: (List<Song> queue, int index) => _playSong(index, queue),
+        onOpenAlbum: (String album) {
+          setState(() {
+            _filterAlbum = album;
+            _filterArtist = null;
+            _filterDownloaded = false;
+            _navIndex = 0;
+            _currentTab = 1;
+          });
+        },
+        onOpenArtist: (String artist) {
+          setState(() {
+            _filterArtist = artist;
+            _filterAlbum = null;
+            _filterDownloaded = false;
+            _navIndex = 0;
+            _currentTab = 1;
+          });
+        },
+        onOpenPlaylist: (Playlist p) => unawaited(_openPlaylist(p)),
+        onToggleFavorite: (Song s) => unawaited(_toggleFavorite(s)),
+        onDownloadComplete: (String _) => unawaited(_runIncrementalScan()),
+        onOpenYandexImport: () {
+          Navigator.of(context)
+              .push<void>(
+                MaterialPageRoute<void>(
+                  builder: (_) => PlaylistsScreen(player: widget.player),
+                ),
+              )
+              .then((_) => _refreshHubData());
+        },
+      );
+    }
+
+    if (_navIndex == 3) {
+      return _buildSystemHub(colors);
+    }
+
+    return _buildBody(colors, hasMiniPlayer);
+  }
+
+  Widget _buildSystemHub(NeonColors colors) {
+    final double opacity = AppSettings.instance.uiOpacity;
+    return ListView(
+      padding: const EdgeInsets.fromLTRB(20, 14, 20, 20),
+      children: <Widget>[
+        Text(
+          'CYBER//HUB',
+          style: AppType.pixel(
+            size: 32,
+            height: 0.9,
+            color: colors.textPrimary,
+            letterSpacing: 1.4,
+          ),
+        ),
+        const SizedBox(height: 3),
+        Text(
+          'PROFILE, DSP & SYSTEM CONTROL // 中枢',
+          style: AppType.mono(
+            size: 8.5,
+            color: colors.accentPink.withValues(alpha: 0.78),
+            letterSpacing: 1.4,
+          ),
+        ),
+        const SizedBox(height: 16),
+        ListenerLevelCard(
+          stats: _levelStats,
+          onTap: () => Navigator.of(context).push<void>(
+            MaterialPageRoute<void>(builder: (_) => const AnalyticsScreen()),
+          ),
+        ),
+        const SizedBox(height: 18),
+        Text(
+          '// СТУДИЯ И КАСТОМИЗАЦИЯ',
+          style: AppType.mono(
+            size: 9.5,
+            color: colors.accentCyan,
+            letterSpacing: 1.3,
+          ),
+        ),
+        const SizedBox(height: 8),
+        _hubActionTile(
+          colors: colors,
+          opacity: opacity,
+          icon: Icons.graphic_eq_rounded,
+          title: 'DSP STUDIO (10-BAND EQ / 8D / SPEED)',
+          subtitle: 'Эквалайзер, Slowed/Nightcore, 8D/16D, реверб и визуализатор',
+          onTap: () => unawaited(
+            DspStudioSheet.show(
+              context,
+              isPlayingListenable: _isPlayingNotifier,
+            ),
+          ),
+        ),
+        _hubActionTile(
+          colors: colors,
+          opacity: opacity,
+          icon: Icons.auto_fix_high_rounded,
+          title: 'КИБЕР-МАСТЕРСКАЯ',
+          subtitle: 'Адаптивный цвет обложки, обои, жесты, стиль мини-плеера, JSON',
+          onTap: () => unawaited(CyberWorkshopSheet.show(context)),
+        ),
+        _hubActionTile(
+          colors: colors,
+          opacity: opacity,
+          icon: Icons.brightness_6_outlined,
+          title: 'СМЕНИТЬ ТЕМУ ОФОРМЛЕНИЯ',
+          subtitle: 'Текущая палитра: ${widget.themeController.variant.name.toUpperCase()}',
+          onTap: () => widget.themeController.cycleTheme(),
+        ),
+        const SizedBox(height: 14),
+        Text(
+          '// ДАННЫЕ И СИСТЕМА',
+          style: AppType.mono(
+            size: 9.5,
+            color: colors.accentCyan,
+            letterSpacing: 1.3,
+          ),
+        ),
+        const SizedBox(height: 8),
+        _hubActionTile(
+          colors: colors,
+          opacity: opacity,
+          icon: Icons.analytics_outlined,
+          title: 'АНАЛИТИКА ПРОСЛУШИВАНИЙ',
+          subtitle: 'График топ-артистов, топ-треки и время прослушивания',
+          onTap: () => Navigator.of(context).push<void>(
+            MaterialPageRoute<void>(builder: (_) => const AnalyticsScreen()),
+          ),
+        ),
+        _hubActionTile(
+          colors: colors,
+          opacity: opacity,
+          icon: Icons.cloud_download_outlined,
+          title: 'ПЛЕЙЛИСТЫ И ЯНДЕКС.МУЗЫКА',
+          subtitle: 'Управление коллекциями и импорт плейлистов',
+          onTap: () => Navigator.of(context)
+              .push<void>(
+                MaterialPageRoute<void>(
+                  builder: (_) => PlaylistsScreen(player: widget.player),
+                ),
+              )
+              .then((_) => _refreshHubData()),
+        ),
+        _hubActionTile(
+          colors: colors,
+          opacity: opacity,
+          icon: Icons.tune_rounded,
+          title: 'НАСТРОЙКИ ПРИЛОЖЕНИЯ',
+          subtitle: 'Кроссфейд 0–10с, шторка Android, оверлей, кэш и папки',
+          onTap: _openSettings,
+        ),
+      ],
+    );
+  }
+
+  Widget _hubActionTile({
+    required NeonColors colors,
+    required double opacity,
+    required IconData icon,
+    required String title,
+    required String subtitle,
+    required VoidCallback onTap,
+  }) {
+    return Container(
+      margin: const EdgeInsets.only(bottom: 8),
+      decoration: BoxDecoration(
+        color: colors.bgOverlay.withValues(alpha: 0.55 * opacity),
+        border: Border.all(color: colors.hairline),
+      ),
+      child: Material(
+        color: Colors.transparent,
+        child: InkWell(
+          onTap: onTap,
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+            child: Row(
+              children: <Widget>[
+                Icon(icon, size: 20, color: colors.accentCyan),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: <Widget>[
+                      Text(
+                        title,
+                        style: AppType.mono(
+                          size: 11.5,
+                          color: colors.textPrimary,
+                          letterSpacing: 0.6,
                         ),
                       ),
-                      const SizedBox(width: 6),
-
-                      TerminalIconButton(
-                        icon: Icons.folder_outlined,
-                        tooltip: 'Playlists',
-                        size: 36,
-                        iconSize: 18,
-                        onPressed: () => Navigator.of(context).push(
-                          MaterialPageRoute(builder: (_) => PlaylistsScreen(player: widget.player)),
+                      const SizedBox(height: 2),
+                      Text(
+                        subtitle,
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                        style: AppType.mono(
+                          size: 9,
+                          color: colors.textSecondary,
                         ),
-                      ),
-                      const SizedBox(width: 6),
-
-                      TerminalIconButton(
-                        icon: Icons.tune,
-                        tooltip: 'Settings',
-                        size: 36,
-                        iconSize: 18,
-                        onPressed: _openSettings,
                       ),
                     ],
                   ),
                 ),
-                Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 20),
-                  child: SingleChildScrollView(
-                    scrollDirection: Axis.horizontal,
-                    child: Row(
-                      children: [
-                        _buildTab(0, '[ TRACKS ]'),
-                        const SizedBox(width: 8),
-                        _buildTab(1, '[ ALBUMS ]'),
-                        const SizedBox(width: 8),
-                        _buildTab(2, '[ ARTISTS ]'),
-                        const SizedBox(width: 8),
-                        _buildTab(3, '[ FAVORITES ]'),
-                      ],
-                    ),
-                  ),
-                ),
-                
-                if (isFiltered && _currentTab == 0)
-                  Padding(
-                    padding: const EdgeInsets.only(top: 10, left: 20, right: 20),
-                    child: Align(
-                      alignment: Alignment.centerLeft,
-                      child: TerminalButton(
-                        label: '[ RESET FILTER ]',
-                        compact: true,
-                        filled: false,
-                        onPressed: _resetFilters,
-                      ),
-                    ),
-                  ),
-
-                const SizedBox(height: 12),
-                Container(
-                  height: 1,
-                  margin: const EdgeInsets.symmetric(horizontal: 20),
-                  color: colors.hairline,
-                ),
-                Expanded(
-                  child: AnimatedBuilder(
-                    animation: widget.player,
-                    builder: (context, _) => _buildBody(colors, widget.player.hasTrack),
-                  ),
+                Icon(
+                  Icons.chevron_right_rounded,
+                  size: 18,
+                  color: colors.textSecondary,
                 ),
               ],
             ),
           ),
-          Align(
-            alignment: Alignment.bottomCenter,
-            child: MiniPlayer(
-              player: widget.player,
-              onPlayerClosed: _refreshFavorites,
-            ),
-          ),
-        ],
+        ),
       ),
     );
   }
@@ -663,15 +1115,75 @@ class _HomeScreenState extends State<HomeScreen> {
     if (_isLoading) return Center(child: CircularProgressIndicator(color: colors.accentCyan));
     if (!_hasPermission) return Center(child: Text('НЕТ ДОСТУПА', style: AppType.mono(size: 14, color: colors.accentPink)));
 
-    final bottomPadding = hasMiniPlayer ? 80.0 : 24.0;
+    const double bottomPadding = 16.0;
 
     if (_currentTab == 0) {
+      if (_songs.isEmpty) {
+        return _buildEmptyLibrary(colors);
+      }
+      final SmartMix wave = GlitchWaveEngine.buildGlitchWave(
+        library: _songs,
+        favoriteKeys: _favoriteKeys,
+        dislikedKeys: _dislikedKeys,
+        signals: _signals,
+      );
+      final List<SmartMix> mixes = GlitchWaveEngine.buildAllMixes(
+        library: _songs,
+        favoriteKeys: _favoriteKeys,
+        dislikedKeys: _dislikedKeys,
+        signals: _signals,
+        seedTrack: widget.player.currentSong ?? _songs.first,
+      );
+      final List<Song> recentTracks = GlitchWaveEngine.resolveRecentTracks(
+        recentPlays: _recentPlays,
+        library: _songs,
+        dislikedKeys: _dislikedKeys,
+      );
+      final SimilarArtistsBundle similarBundle =
+          GlitchWaveEngine.buildSimilarBundle(
+        library: _songs,
+        favoriteKeys: _favoriteKeys,
+        dislikedKeys: _dislikedKeys,
+        signals: _signals,
+      );
+
+      return SingleChildScrollView(
+        padding: const EdgeInsets.only(top: 10, bottom: bottomPadding),
+        child: GlitchWaveSection(
+          glitchWave: wave,
+          mixes: mixes,
+          recentTracks: recentTracks,
+          similarBundle: similarBundle,
+          activeSongId: widget.player.currentSong?.id,
+          isPlaying: widget.player.isPlaying,
+          onPlayMix: (SmartMix mix) {
+            if (mix.tracks.isEmpty) return;
+            _playSong(0, mix.tracks);
+          },
+          onPlayTrack: (Song song, List<Song> queue) {
+            final int idx = queue.indexWhere((Song s) => s.id == song.id);
+            _playSong(idx >= 0 ? idx : 0, queue);
+          },
+          onArtistTap: (String artist) {
+            setState(() {
+              _filterArtist = artist;
+              _filterAlbum = null;
+              _filterDownloaded = false;
+              _currentTab = 1;
+            });
+          },
+          onOpenAllRecent: () {
+            setState(() => _currentTab = 1);
+          },
+        ),
+      );
+    } else if (_currentTab == 1) {
       final displaySongs = _getFilteredSongs();
       if (displaySongs.isEmpty) {
         return _buildEmptyLibrary(colors);
       }
       return ListView.separated(
-        padding: EdgeInsets.only(top: 4, bottom: bottomPadding),
+        padding: const EdgeInsets.only(top: 4, bottom: bottomPadding),
         itemCount: displaySongs.length,
         separatorBuilder: (_, __) => Divider(
           height: 1,
@@ -686,7 +1198,7 @@ class _HomeScreenState extends State<HomeScreen> {
           return _buildSongTile(song, index, isPlaying, colors, displaySongs);
         },
       );
-    } else if (_currentTab == 1) {
+    } else if (_currentTab == 2) {
       return _buildGroupedList(
         items: _albums,
         getName: (item) => (item as _AlbumEntry).name,
@@ -694,7 +1206,7 @@ class _HomeScreenState extends State<HomeScreen> {
         colors: colors,
         bottomPadding: bottomPadding,
       );
-    } else if (_currentTab == 3) {
+    } else if (_currentTab == 4) {
       if (_favoriteSongs.isEmpty) {
         return Center(
           child: Padding(
@@ -708,7 +1220,7 @@ class _HomeScreenState extends State<HomeScreen> {
         );
       }
       return ListView.separated(
-        padding: EdgeInsets.only(top: 4, bottom: bottomPadding),
+        padding: const EdgeInsets.only(top: 4, bottom: bottomPadding),
         itemCount: _favoriteSongs.length,
         separatorBuilder: (_, __) => Divider(
           height: 1,
@@ -950,7 +1462,8 @@ class _HomeScreenState extends State<HomeScreen> {
         setState(() {
           _filterAlbum = album.name;
           _filterArtist = null;
-          _currentTab = 0;
+          _filterDownloaded = false;
+          _currentTab = 1;
         });
       },
     );
@@ -971,7 +1484,8 @@ class _HomeScreenState extends State<HomeScreen> {
         setState(() {
           _filterArtist = artist.name;
           _filterAlbum = null;
-          _currentTab = 0;
+          _filterDownloaded = false;
+          _currentTab = 1;
         });
       },
     );

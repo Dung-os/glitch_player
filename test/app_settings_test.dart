@@ -8,9 +8,11 @@ void main() {
     await AppSettings.instance.resetToDefaults();
   });
 
-  test('defaults: overlay auto-show is on, theme intensity is soft, crossfade is 0..5s', () {
+  test('defaults: overlay auto-show is off, favorite shade button on, theme intensity soft', () {
     final AppSettings s = AppSettings.instance;
-    expect(s.overlayAutoShow, isTrue);
+    expect(s.overlayAutoShow, isFalse);
+    expect(s.notificationButtonEnabled(NotificationButton.favorite), isTrue);
+    expect(s.notificationButtonEnabled(NotificationButton.shuffle), isTrue);
     expect(s.themeIntensity, ThemeIntensity.soft);
     expect(AppSettings.crossfadeMinSeconds, 0);
     expect(AppSettings.crossfadeMaxSeconds, 5);
@@ -42,15 +44,15 @@ void main() {
     expect(s.coverSize, CoverSizePreset.large);
     await s.setThemeIntensity(ThemeIntensity.contrast);
     expect(s.themeIntensity, ThemeIntensity.contrast);
-    await s.setOverlayAutoShow(false);
-    expect(s.overlayAutoShow, isFalse);
+    await s.setOverlayAutoShow(true);
+    expect(s.overlayAutoShow, isTrue);
 
     await s.resetToDefaults();
     expect(s.equalizerPreset, EqualizerPreset.flat);
     expect(s.fontPreset, AppFontPreset.shareTechMono);
     expect(s.coverSize, CoverSizePreset.medium);
     expect(s.themeIntensity, ThemeIntensity.soft);
-    expect(s.overlayAutoShow, isTrue);
+    expect(s.overlayAutoShow, isFalse);
     expect(s.uiOpacity, closeTo(0.85, 0.001));
   });
 }

@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:math' as math;
+import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/scheduler.dart';
@@ -77,14 +78,13 @@ class KaraokeFrame {
       );
 }
 
-/// Karaoke lyric view with per-character highlight.
+/// Karaoke lyric view with multi-line wrapping and per-character highlight.
 ///
 /// Plain LRC only carries one timestamp per line, so the sweep inside a line is
 /// interpolated from the playback position: the sung part is painted in the
 /// accent colour, the rest in the secondary text colour, and the playhead edge
-/// gets a soft glow. The position itself is advanced by a [Ticker] between
-/// position events and eased towards the authoritative value, which removes the
-/// "stuttering letters" look that a raw `positionStream` produces.
+/// gets a soft glow. Long lines wrap across multiple centered rows without
+/// clipping or overlapping neighbouring lines.
 class KaraokeLyrics extends StatefulWidget {
   const KaraokeLyrics({
     super.key,
@@ -135,6 +135,9 @@ class _KaraokeLyricsState extends State<KaraokeLyrics>
   /// Time constant of the vertical scroll animation.
   static const double _scrollTimeConstant = 0.14;
 
+  /// Vertical breathing room between wrapped lyric entries.
+  static const double _lineGap = 14.0;
+
   late final ValueNotifier<KaraokeFrame> _frame =
       ValueNotifier<KaraokeFrame>(KaraokeFrame.idle);
   late final Ticker _ticker = createTicker(_onTick);
@@ -150,6 +153,11 @@ class _KaraokeLyricsState extends State<KaraokeLyrics>
   double _scrollTarget = 0;
   int _activeIndex = -1;
   bool _hasPosition = false;
+
+  final Map<int, _LineLayout> _layoutCache = <int, _LineLayout>{};
+  double _cachedMaxWidth = -1;
+  TextStyle? _cachedStyle;
+  LyricsDocument? _cachedDocument;
 
   @override
   void initState() {
@@ -176,6 +184,7 @@ class _KaraokeLyricsState extends State<KaraokeLyrics>
       _hasPosition = true;
     }
     if (oldWidget.document != widget.document) {
+      _layoutCache.clear();
       _activeIndex = -1;
       _progress = 0;
       _scroll = 0;
@@ -198,11 +207,8 @@ class _KaraokeLyricsState extends State<KaraokeLyrics>
   void _onPosition(Duration position) {
     _targetPosition = position;
     _hasPosition = true;
-    final int diff =
-        (position - _displayPosition).inMilliseconds.abs();
+    final int diff = (position - _displayPosition).inMilliseconds.abs();
     if (diff > 400) {
-      // Big jump (seek, track start): resync hard instead of easing for a
-      // noticeable moment.
       _displayPosition = position;
       _progress = _progressFor(_activeIndex, position);
     }
@@ -232,13 +238,10 @@ class _KaraokeLyricsState extends State<KaraokeLyrics>
     if (dt <= 0) return;
 
     if (widget.isPlaying && _hasPosition) {
-      // Between two position events the transport keeps running, so extrapolate
-      // with the frame delta…
       _displayPosition += Duration(microseconds: (dt * 1000000).round());
 
-      // …then ease towards the authoritative position instead of snapping.
-      final int drift = _targetPosition.inMicroseconds -
-          _displayPosition.inMicroseconds;
+      final int drift =
+          _targetPosition.inMicroseconds - _displayPosition.inMicroseconds;
       if (drift.abs() > 400000) {
         _displayPosition = _targetPosition;
       } else if (drift.abs() > 20000) {
@@ -249,7 +252,6 @@ class _KaraokeLyricsState extends State<KaraokeLyrics>
     final int index = widget.document.lineIndexAt(_displayPosition);
     final double target = index < 0 ? 0 : _progressFor(index, _displayPosition);
 
-    // Exponential easing == frame interpolation with an ease-out feel.
     final double alpha = 1 - math.exp(-dt / _progressTimeConstant);
     _progress += (target - _progress) * (target > _progress ? alpha : 0.85);
 
@@ -295,16 +297,82 @@ class _KaraokeLyricsState extends State<KaraokeLyrics>
     }
   }
 
-  void _handleTap(TapUpDetails details, double centreY, double lineHeight) {
+  _LineLayout _layoutFor(int index, TextStyle style, double maxWidth) {
+    if (_cachedDocument != widget.document ||
+        _cachedStyle != style ||
+        (_cachedMaxWidth - maxWidth).abs() > 0.5) {
+      _layoutCache.clear();
+      _cachedDocument = widget.document;
+      _cachedStyle = style;
+      _cachedMaxWidth = maxWidth;
+    }
+    return _layoutCache.putIfAbsent(
+      index,
+      () => _LineLayout(
+        text: widget.document.lines[index].text,
+        style: style,
+        maxWidth: maxWidth,
+      ),
+    );
+  }
+
+  void _handleTap(
+    TapUpDetails details,
+    double centreY,
+    TextStyle style,
+    double maxWidth,
+  ) {
     final ValueChanged<Duration>? onLineTap = widget.onLineTap;
     if (onLineTap == null || widget.document.isEmpty) return;
 
-    final double offset = (details.localPosition.dy - centreY) / lineHeight;
-    final double position = _scroll + offset;
-    final int index = position.floor().clamp(0, widget.document.lines.length - 1);
-    final double distance = (position - index).abs();
-    if (distance > 0.5) return;
-    onLineTap(widget.document.lines[index].start);
+    final List<LyricsLine> lines = widget.document.lines;
+    final List<double> centers = _computeCenters(
+      lines.length,
+      style,
+      maxWidth,
+    );
+    final double scrollY = _interpolatedCenter(centers, _scroll);
+    final double targetDocY = scrollY + (details.localPosition.dy - centreY);
+
+    int bestIndex = -1;
+    double bestDist = double.infinity;
+    for (int i = 0; i < lines.length; i++) {
+      final _LineLayout layout = _layoutFor(i, style, maxWidth);
+      final double halfH = layout.height / 2 + _lineGap / 2;
+      final double dist = (targetDocY - centers[i]).abs();
+      if (dist <= halfH && dist < bestDist) {
+        bestDist = dist;
+        bestIndex = i;
+      }
+    }
+    if (bestIndex >= 0) {
+      onLineTap(lines[bestIndex].start);
+    }
+  }
+
+  List<double> _computeCenters(
+    int count,
+    TextStyle style,
+    double maxWidth,
+  ) {
+    final List<double> centers = List<double>.filled(count, 0);
+    double cursor = 0;
+    for (int i = 0; i < count; i++) {
+      final double h = _layoutFor(i, style, maxWidth).height;
+      centers[i] = cursor + h / 2;
+      cursor += h + _lineGap;
+    }
+    return centers;
+  }
+
+  static double _interpolatedCenter(List<double> centers, double scroll) {
+    if (centers.isEmpty) return 0;
+    if (centers.length == 1) return centers.first;
+    final double clamped = scroll.clamp(0.0, (centers.length - 1).toDouble());
+    final int lo = clamped.floor();
+    final int hi = clamped.ceil();
+    final double frac = clamped - lo;
+    return centers[lo] + (centers[hi] - centers[lo]) * frac;
   }
 
   @override
@@ -317,14 +385,19 @@ class _KaraokeLyricsState extends State<KaraokeLyrics>
 
     return LayoutBuilder(
       builder: (BuildContext context, BoxConstraints constraints) {
-        final double lineHeight = _lineHeight(style, constraints.maxWidth);
+        final double maxWidth =
+            math.max(0, constraints.maxWidth - widget.padding.horizontal);
 
         return GestureDetector(
           behavior: HitTestBehavior.opaque,
           onTapUp: widget.onLineTap == null
               ? null
-              : (TapUpDetails details) =>
-                  _handleTap(details, constraints.maxHeight / 2, lineHeight),
+              : (TapUpDetails details) => _handleTap(
+                    details,
+                    constraints.maxHeight / 2,
+                    style,
+                    maxWidth,
+                  ),
           child: RepaintBoundary(
             child: ClipRect(
               child: CustomPaint(
@@ -333,10 +406,12 @@ class _KaraokeLyricsState extends State<KaraokeLyrics>
                   document: widget.document,
                   textStyle: style,
                   visibleLines: visibleLines,
-                  lineHeight: lineHeight,
+                  lineGap: _lineGap,
                   padding: widget.padding,
                   sungColor: colors.accentCyan,
                   unsungColor: colors.textSecondary,
+                  layoutProvider: (int index, double width) =>
+                      _layoutFor(index, style, width),
                 ),
                 child: const SizedBox.expand(),
               ),
@@ -346,18 +421,9 @@ class _KaraokeLyricsState extends State<KaraokeLyrics>
       },
     );
   }
-
-  double _lineHeight(TextStyle style, double maxWidth) {
-    final TextPainter painter = TextPainter(
-      text: TextSpan(text: 'Ag', style: style),
-      textDirection: TextDirection.ltr,
-      maxLines: 1,
-    )..layout(maxWidth: maxWidth);
-    return painter.height * 1.9;
-  }
 }
 
-/// Paints the visible lyric window.
+/// Paints the visible wrapped lyric window.
 ///
 /// Repaints happen through `super(repaint: frame)` — a value change notifies the
 /// painter directly, so no widget rebuild and no full-screen repaint is needed
@@ -368,22 +434,22 @@ class _KaraokePainter extends CustomPainter {
     required this.document,
     required this.textStyle,
     required this.visibleLines,
-    required this.lineHeight,
+    required this.lineGap,
     required this.padding,
     required this.sungColor,
     required this.unsungColor,
+    required this.layoutProvider,
   }) : super(repaint: frame);
 
   final ValueNotifier<KaraokeFrame> frame;
   final LyricsDocument document;
   final TextStyle textStyle;
   final int visibleLines;
-  final double lineHeight;
+  final double lineGap;
   final EdgeInsets padding;
   final Color sungColor;
   final Color unsungColor;
-
-  final Map<int, _LineLayout> _cache = <int, _LineLayout>{};
+  final _LineLayout Function(int index, double maxWidth) layoutProvider;
 
   @override
   void paint(Canvas canvas, Size size) {
@@ -391,52 +457,68 @@ class _KaraokePainter extends CustomPainter {
     final List<LyricsLine> lines = document.lines;
     if (lines.isEmpty) return;
 
+    final double maxWidth = math.max(0, size.width - padding.horizontal);
+    if (maxWidth <= 0) return;
+
     final double centreY = size.height / 2;
     final double half = (visibleLines - 1) / 2;
-    final int first = math.max(0, (current.scroll - half).floor());
-    final int last = math.min(lines.length - 1, (current.scroll + half).ceil());
-    final double maxWidth = math.max(0, size.width - padding.horizontal);
+
+    // Precompute actual wrapped centers so multi-line lyrics never overlap.
+    final List<double> centers = List<double>.filled(lines.length, 0);
+    double cursor = 0;
+    for (int i = 0; i < lines.length; i++) {
+      final double h = layoutProvider(i, maxWidth).height;
+      centers[i] = cursor + h / 2;
+      cursor += h + lineGap;
+    }
+
+    final double scrollY = _KaraokeLyricsState._interpolatedCenter(
+      centers,
+      current.scroll,
+    );
+
+    final int first = math.max(0, (current.scroll - half - 1).floor());
+    final int last =
+        math.min(lines.length - 1, (current.scroll + half + 1).ceil());
 
     for (int index = first; index <= last; index++) {
-      final double distance = (index - current.scroll).abs();
-      if (distance > half + 1) continue;
-
-      final _LineLayout layout = _layoutFor(index, maxWidth);
-      final double y = centreY + (index - current.scroll) * lineHeight;
-      final double originX = padding.left + (maxWidth - layout.width) / 2;
+      final _LineLayout layout = layoutProvider(index, maxWidth);
+      final double y = centreY + (centers[index] - scrollY);
       final double originY = y - layout.height / 2;
+      if (originY + layout.height < -4 || originY > size.height + 4) {
+        continue;
+      }
 
-      // Fade lines away from the centre so the active one stays dominant.
-      final double proximity = (1 - (distance / (half + 1))).clamp(0.0, 1.0);
+      // Text is laid out at full `maxWidth` with `TextAlign.center`, so
+      // `padding.left` cleanly centers every wrapped visual row.
+      final double originX = padding.left;
+      final double distance = (index - current.scroll).abs();
+      final double proximity = (1 - (distance / (half + 1.2))).clamp(0.0, 1.0);
       final bool active = index == current.lineIndex;
 
       final TextPainter unsung = layout.unsung(
-        unsungColor.withValues(alpha: active ? 0.92 : 0.18 + proximity * 0.3),
+        unsungColor.withValues(alpha: active ? 0.92 : 0.2 + proximity * 0.34),
       );
       unsung.paint(canvas, Offset(originX, originY));
 
       if (!active) continue;
 
-      final double highlight = layout.xForProgress(current.progressChars);
-      if (highlight <= 0) continue;
+      final _SweepGeometry? sweep = layout.sweepFor(current.progressChars);
+      if (sweep == null) continue;
 
-      canvas.save();
-      canvas.clipRect(
-        Rect.fromLTWH(
-          originX,
-          originY - 2,
-          highlight,
-          layout.height + 4,
-        ),
-      );
-      layout.sung(sungColor).paint(canvas, Offset(originX, originY));
-      canvas.restore();
+      final TextPainter sung = layout.sung(sungColor);
+      for (final Rect clip in sweep.clips) {
+        if (clip.width <= 0 || clip.height <= 0) continue;
+        canvas.save();
+        canvas.clipRect(clip.shift(Offset(originX, originY)));
+        sung.paint(canvas, Offset(originX, originY));
+        canvas.restore();
+      }
 
-      _paintPlayhead(
-        canvas,
-        Offset(originX + highlight, originY),
-        layout.height,
-      );
+      if (sweep.playhead != null) {
+        final Rect head = sweep.playhead!.shift(Offset(originX, originY));
+        _paintPlayhead(canvas, head.topRight, head.height);
+      }
     }
   }
 
@@ -451,19 +533,10 @@ class _KaraokePainter extends CustomPainter {
           sungColor.withValues(alpha: 0),
         ],
       ).createShader(Rect.fromLTWH(head.dx - width, head.dy, width, height));
-    canvas.drawRect(Rect.fromLTWH(head.dx - width, head.dy, width, height), paint);
-  }
-
-  _LineLayout _layoutFor(int index, double maxWidth) {
-    final _LineLayout? cached = _cache[index];
-    if (cached != null && cached.maxWidth == maxWidth) return cached;
-    final _LineLayout layout = _LineLayout(
-      text: document.lines[index].text,
-      style: textStyle,
-      maxWidth: maxWidth,
+    canvas.drawRect(
+      Rect.fromLTWH(head.dx - width, head.dy, width, height),
+      paint,
     );
-    _cache[index] = layout;
-    return layout;
   }
 
   @override
@@ -472,15 +545,23 @@ class _KaraokePainter extends CustomPainter {
         oldDelegate.document != document ||
         oldDelegate.textStyle != textStyle ||
         oldDelegate.visibleLines != visibleLines ||
-        oldDelegate.lineHeight != lineHeight ||
+        oldDelegate.lineGap != lineGap ||
         oldDelegate.padding != padding ||
         oldDelegate.sungColor != sungColor ||
         oldDelegate.unsungColor != unsungColor;
   }
 }
 
-/// Cached text layout of one lyric line, including per-character boxes for the
-/// continuous highlight position.
+@immutable
+class _SweepGeometry {
+  const _SweepGeometry({required this.clips, this.playhead});
+
+  final List<Rect> clips;
+  final Rect? playhead;
+}
+
+/// Cached multi-line text layout of one lyric line, including visual line
+/// metrics and per-character caret geometry for smooth wrapped karaoke sweeps.
 class _LineLayout {
   _LineLayout({
     required this.text,
@@ -489,21 +570,24 @@ class _LineLayout {
   }) : _base = TextPainter(
           text: TextSpan(text: text, style: style),
           textDirection: TextDirection.ltr,
-          textAlign: TextAlign.left,
-          maxLines: 1,
-          ellipsis: '…',
-        )..layout(maxWidth: maxWidth);
+          textAlign: TextAlign.center,
+        )..layout(minWidth: maxWidth, maxWidth: maxWidth) {
+    _metrics = _base.computeLineMetrics();
+  }
 
   final String text;
   final TextStyle style;
   final double maxWidth;
 
   final TextPainter _base;
+  late final List<ui.LineMetrics> _metrics;
   final Map<Color, TextPainter> _styled = <Color, TextPainter>{};
 
   double get width => _base.width;
 
   double get height => _base.height;
+
+  int get visualLineCount => _metrics.length;
 
   TextPainter unsung(Color color) => _paintWith(color);
 
@@ -515,43 +599,76 @@ class _LineLayout {
       () => TextPainter(
         text: TextSpan(text: text, style: style.copyWith(color: color)),
         textDirection: TextDirection.ltr,
-        textAlign: TextAlign.left,
-        maxLines: 1,
-        ellipsis: '…',
-      )..layout(maxWidth: maxWidth),
+        textAlign: TextAlign.center,
+      )..layout(minWidth: maxWidth, maxWidth: maxWidth),
     );
   }
 
-  /// X offset of the highlight, given a fractional number of sung characters.
-  ///
-  /// Caret offsets are proportional-font aware, and the fractional part sweeps
-  /// inside the current character, so the edge moves continuously instead of
-  /// stepping letter by letter.
-  double xForProgress(double progressChars) {
+  /// Computes per-visual-row clip rectangles so wrapped lines highlight row 1
+  /// completely before sweeping smoothly across row 2, row 3, etc.
+  _SweepGeometry? sweepFor(double progressChars) {
     final int length = text.length;
-    if (length == 0) return 0;
-    if (progressChars <= 0) return 0;
-    if (progressChars >= length) return width;
+    if (length == 0 || progressChars <= 0 || _metrics.isEmpty) return null;
 
-    final int whole = progressChars.floor();
-    final double fraction = progressChars - whole;
-    // Ease the sub-character sweep: the edge leaves the previous glyph quickly
-    // and settles inside the next one, which hides position-event jitter
-    // without desyncing the line-level timing (0 -> 0 and 1 -> 1).
+    if (progressChars >= length) {
+      return _SweepGeometry(
+        clips: <Rect>[Rect.fromLTWH(0, -2, width, height + 4)],
+      );
+    }
+
+    final int whole = progressChars.floor().clamp(0, length - 1);
+    final double fraction = (progressChars - whole).clamp(0.0, 1.0);
     final double eased = Curves.easeOut.transform(fraction);
-    final double start = _offsetOf(whole);
-    final double end = _offsetOf(whole + 1);
-    // Guard against degenerate boxes (ligatures, zero-width joiners).
-    final double charWidth = (end - start).abs().clamp(0.0, width);
-    return (start + charWidth * eased).clamp(0.0, width);
+
+    final Offset startCaret =
+        _base.getOffsetForCaret(TextPosition(offset: whole), Rect.zero);
+    final Offset nextCaret = whole + 1 < length
+        ? _base.getOffsetForCaret(TextPosition(offset: whole + 1), Rect.zero)
+        : _endOfLineFor(startCaret);
+
+    final int activeRow = _rowIndexForY(startCaret.dy);
+    final ui.LineMetrics rowMetric = _metrics[activeRow];
+    final double rowTop = rowMetric.baseline - rowMetric.ascent;
+    final double rowHeight = rowMetric.height;
+    final double rowRight = rowMetric.left + rowMetric.width;
+
+    final bool sameRow = _rowIndexForY(nextCaret.dy) == activeRow;
+    final double targetEndX = sameRow ? nextCaret.dx : rowRight;
+    final double charSpan = (targetEndX - startCaret.dx).clamp(0.0, width);
+    final double headX = (startCaret.dx + charSpan * eased).clamp(0.0, width);
+
+    final List<Rect> clips = <Rect>[];
+    for (int row = 0; row < activeRow; row++) {
+      final ui.LineMetrics m = _metrics[row];
+      final double top = m.baseline - m.ascent;
+      clips.add(Rect.fromLTWH(0, top - 1, width, m.height + 2));
+    }
+
+    if (headX > 0) {
+      clips.add(Rect.fromLTWH(0, rowTop - 1, headX, rowHeight + 2));
+    }
+
+    final Rect? playhead = headX > 2
+        ? Rect.fromLTWH(0, rowTop, headX, rowHeight)
+        : null;
+    return _SweepGeometry(clips: clips, playhead: playhead);
   }
 
-  double _offsetOf(int character) {
-    final int length = text.length;
-    final int clamped = character.clamp(0, length);
-    if (clamped == length) return width;
-    return _base
-        .getOffsetForCaret(TextPosition(offset: clamped), Rect.zero)
-        .dx;
+  Offset _endOfLineFor(Offset caret) {
+    final int row = _rowIndexForY(caret.dy);
+    final ui.LineMetrics m = _metrics[row];
+    return Offset(m.left + m.width, caret.dy);
+  }
+
+  int _rowIndexForY(double dy) {
+    for (int i = 0; i < _metrics.length; i++) {
+      final ui.LineMetrics m = _metrics[i];
+      final double top = m.baseline - m.ascent;
+      final double bottom = top + m.height;
+      if (dy < bottom - 1 || i == _metrics.length - 1) {
+        return i;
+      }
+    }
+    return 0;
   }
 }

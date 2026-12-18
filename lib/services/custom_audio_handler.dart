@@ -6,12 +6,12 @@ import 'package:audio_session/audio_session.dart';
 import 'package:flutter/animation.dart' show Curves;
 import 'package:flutter/foundation.dart' show debugPrint, kIsWeb;
 import 'package:media_kit/media_kit.dart';
-import 'package:path/path.dart' as p;
-import 'package:path_provider/path_provider.dart';
 
 import '../models/song_model.dart';
+import '../theme/app_theme.dart';
 import 'app_settings.dart';
-import 'artwork_service.dart';
+import 'db_helper.dart';
+import 'notification_art_service.dart';
 import 'overlay_service.dart';
 
 /// Runtime diagnostics for the platform media session and OS audio focus.
@@ -127,6 +127,15 @@ class CustomAudioHandler extends BaseAudioHandler {
   int _currentIndex = -1;
   AudioRepeatMode _repeatMode = AudioRepeatMode.off;
   bool _shuffleEnabled = false;
+  bool _playlistLoaded = false;
+  bool _isSwitchingTrack = false;
+  bool _isShuffling = false;
+  bool _stopped = false;
+  bool _isCurrentFavorite = false;
+  int _favoriteToken = 0;
+  int _artToken = 0;
+  int _lastThemeIndex = AppSettings.instance.themeIndex;
+  ThemeIntensity _lastThemeIntensity = AppSettings.instance.themeIntensity;
   String? _error;
   double _volume = 100.0;
   bool _disposed = false;
@@ -190,13 +199,10 @@ class CustomAudioHandler extends BaseAudioHandler {
 
   // --- queue ----------------------------------------------------------------
 
-  /// Replaces the queue, keeping the shuffle order when it is enabled. No
-  /// media is opened until [playAt] is called.
+  /// Replaces the queue without interrupting playback until [playAt] is called.
   void setQueue(List<Song> songs) {
     _songs = List<Song>.of(songs);
-    if (_shuffleEnabled) {
-      _songs.shuffle();
-    }
+    _playlistLoaded = false;
     _currentIndex = -1;
     _error = null;
     queue.add(_songs.map(_toMediaItem).toList(growable: false));
@@ -273,29 +279,48 @@ class CustomAudioHandler extends BaseAudioHandler {
     _broadcastState();
   }
 
-  /// Opens the queue at [index] and starts playback.
+  /// Opens the queue at [index] (or jumps seamlessly inside the loaded mpv
+  /// playlist) and starts playback without tearing down the media notification.
   Future<void> playAt(int index) async {
     if (index < 0 || index >= _songs.length) return;
 
     _error = null;
+    _stopped = false;
     _currentIndex = index;
+    _isSwitchingTrack = true;
+    _releaseFade();
+    _syncCurrentFavorite();
     _broadcastMediaItem();
 
     await _activateAudioSession();
 
     try {
-      final List<Media> medias = <Media>[
-        for (final Song song in _songs) Media(song.path),
-      ];
-      // `Playlist.index` makes libmpv start on the requested entry, exactly
-      // like just_audio's `initialIndex`.
-      await _player.open(Playlist(medias, index: index), play: true);
+      final int loadedCount = _player.state.playlist.medias.length;
+      if (_playlistLoaded && index < loadedCount) {
+        await _player.jump(index);
+        if (!_player.state.playing) {
+          await _player.play();
+        }
+      } else {
+        final List<Media> medias = <Media>[
+          for (final Song song in _songs) Media(song.path),
+        ];
+        // `Playlist.index` makes libmpv start on the requested entry, exactly
+        // like just_audio's `initialIndex`.
+        await _player.open(Playlist(medias, index: index), play: true);
+        _playlistLoaded = true;
+        if (_shuffleEnabled && _songs.length > 1) {
+          await _applyShuffleToLoadedPlaylist();
+        }
+      }
       await _applyRepeatMode();
     } catch (exception) {
+      _isSwitchingTrack = false;
       _fail(exception);
       return;
     }
 
+    _isSwitchingTrack = false;
     _broadcastState(forcePlaying: true);
   }
 
@@ -304,6 +329,7 @@ class CustomAudioHandler extends BaseAudioHandler {
   @override
   Future<void> play() async {
     if (!hasTrack) return;
+    _stopped = false;
     if (mediaItem.value == null && currentSong != null) {
       _broadcastMediaItem();
     }
@@ -358,6 +384,9 @@ class CustomAudioHandler extends BaseAudioHandler {
 
   @override
   Future<void> stop() async {
+    _stopped = true;
+    _playlistLoaded = false;
+    _isSwitchingTrack = false;
     _resumeAfterInterruption = false;
     if (_ducked) {
       _ducked = false;
@@ -417,31 +446,81 @@ class CustomAudioHandler extends BaseAudioHandler {
     _broadcastState();
   }
 
-  /// Toggles shuffle. The current track is preserved and moved to the head of
-  /// the new order, so the user keeps listening to it while the rest of the
-  /// queue is reshuffled.
+  /// Updates the notification shade heart icon immediately when favorite state
+  /// changes from the app UI.
+  void notifyFavoriteChanged(Song song, bool isFavorite) {
+    final Song? current = currentSong;
+    if (current == null || current.id != song.id || current.path != song.path) {
+      return;
+    }
+    if (_isCurrentFavorite == isFavorite) return;
+    _isCurrentFavorite = isFavorite;
+    _broadcastState();
+  }
+
+  /// Toggles shuffle seamlessly in-place via libmpv's `playlist-shuffle` /
+  /// `playlist-unshuffle` without restarting the currently playing track or
+  /// flashing the Android media notification.
   Future<void> toggleShuffleMode() async {
     _shuffleEnabled = !_shuffleEnabled;
-    if (!_shuffleEnabled || _songs.isEmpty) {
+    if (_songs.isEmpty) {
       _broadcastState();
       return;
     }
 
-    final Song? current = currentSong;
-    _songs.shuffle();
-    if (current != null) {
-      final int index = _songs.indexWhere(
-        (Song song) => song.id == current.id && song.path == current.path,
-      );
-      if (index > 0) {
-        final Song moved = _songs.removeAt(index);
-        _songs.insert(0, moved);
-      }
+    if (_playlistLoaded && hasTrack) {
+      await _applyShuffleToLoadedPlaylist();
+      return;
     }
 
+    if (_shuffleEnabled) {
+      final Song? current = currentSong;
+      _songs.shuffle();
+      if (current != null) {
+        final int index = _songs.indexWhere(
+          (Song song) => song.id == current.id && song.path == current.path,
+        );
+        if (index > 0) {
+          final Song moved = _songs.removeAt(index);
+          _songs.insert(0, moved);
+        }
+        _currentIndex = 0;
+      }
+      queue.add(_songs.map(_toMediaItem).toList(growable: false));
+    }
+    _broadcastState();
+  }
+
+  Future<void> _applyShuffleToLoadedPlaylist() async {
+    _isShuffling = true;
+    try {
+      await _player.setShuffle(_shuffleEnabled);
+      _remapSongsFromMpvPlaylist(_player.state.playlist);
+    } catch (error) {
+      debugPrint('[AUDIO] setShuffle($_shuffleEnabled) failed: $error');
+    } finally {
+      _isShuffling = false;
+    }
     queue.add(_songs.map(_toMediaItem).toList(growable: false));
-    _currentIndex = 0;
-    await playAt(0);
+    _broadcastState();
+  }
+
+  void _remapSongsFromMpvPlaylist(Playlist playlist) {
+    if (playlist.medias.length != _songs.length) return;
+    final Map<String, List<Song>> byUri = <String, List<Song>>{};
+    for (final Song song in _songs) {
+      byUri.putIfAbsent(Media(song.path).uri, () => <Song>[]).add(song);
+    }
+    final List<Song> reordered = <Song>[];
+    for (final Media media in playlist.medias) {
+      final List<Song>? bucket = byUri[media.uri];
+      if (bucket == null || bucket.isEmpty) return;
+      reordered.add(bucket.removeAt(0));
+    }
+    _songs = reordered;
+    if (playlist.index >= 0 && playlist.index < _songs.length) {
+      _currentIndex = playlist.index;
+    }
   }
 
   Future<void> setVolume(double volume) async {
@@ -465,6 +544,9 @@ class CustomAudioHandler extends BaseAudioHandler {
     Map<String, dynamic>? extras,
   ]) async {
     switch (name) {
+      case 'favorite':
+        await _toggleCurrentFavorite();
+        return null;
       case 'shuffle':
         await toggleShuffleMode();
         return null;
@@ -565,6 +647,19 @@ class CustomAudioHandler extends BaseAudioHandler {
   void _handleSettingsChanged() {
     _applyGapless();
     _applyEqualizer();
+
+    final AppSettings settings = AppSettings.instance;
+    final bool themeChanged = settings.themeIndex != _lastThemeIndex ||
+        settings.themeIntensity != _lastThemeIntensity;
+    if (themeChanged) {
+      _lastThemeIndex = settings.themeIndex;
+      _lastThemeIntensity = settings.themeIntensity;
+      final Song? song = currentSong;
+      if (song != null && !NotificationArtService.hasEmbeddedArt(song.id)) {
+        _broadcastMediaItem();
+      }
+    }
+
     // The notification layout follows the "шторка" switches, so the state has
     // to be republished for Android to rebuild it.
     _broadcastState();
@@ -665,12 +760,22 @@ class CustomAudioHandler extends BaseAudioHandler {
   }
 
   void _handlePlaylistEvent(Playlist playlist) {
+    if (_isShuffling) return;
     final int index = playlist.index;
     if (index >= 0 && index < _songs.length && index != _currentIndex) {
+      final Song? previous = currentSong;
       _currentIndex = index;
-      // A new track always starts at the user's level, never mid-fade.
-      _releaseFade();
-      _broadcastMediaItem();
+      final Song? next = currentSong;
+      final bool sameSong = previous != null &&
+          next != null &&
+          previous.id == next.id &&
+          previous.path == next.path;
+      if (!sameSong) {
+        // A new track always starts at the user's level, never mid-fade.
+        _releaseFade();
+        _syncCurrentFavorite();
+        _broadcastMediaItem();
+      }
     }
     _broadcastState();
   }
@@ -721,18 +826,19 @@ class CustomAudioHandler extends BaseAudioHandler {
     if (_disposed) return;
 
     final PlayerState state = _player.state;
-    final bool isPlaying = forcePlaying || state.playing;
+    final bool isPlaying = forcePlaying || _isSwitchingTrack || state.playing;
+    final bool hasActiveQueue = !_stopped && _songs.isNotEmpty && _currentIndex >= 0;
     final AudioProcessingState processingState;
     if (_error != null) {
       processingState = AudioProcessingState.error;
-    } else if (forcePlaying) {
+    } else if (forcePlaying || _isSwitchingTrack) {
       processingState = AudioProcessingState.ready;
+    } else if (_stopped || (!hasActiveQueue && state.playlist.medias.isEmpty)) {
+      processingState = AudioProcessingState.idle;
     } else if (state.buffering) {
       processingState = AudioProcessingState.buffering;
     } else if (state.completed) {
       processingState = AudioProcessingState.completed;
-    } else if (state.playlist.medias.isEmpty) {
-      processingState = AudioProcessingState.idle;
     } else {
       processingState = AudioProcessingState.ready;
     }
@@ -803,9 +909,16 @@ class CustomAudioHandler extends BaseAudioHandler {
   /// collapsed actions, taken from [_compactIndices].
   List<MediaControl> _controlsFor(bool playing) {
     final AppSettings settings = AppSettings.instance;
-    final String repeatIcon = _repeatMode == AudioRepeatMode.one
-        ? 'drawable/ic_repeat_one'
-        : 'drawable/ic_repeat';
+    final String favoriteIcon = _isCurrentFavorite
+        ? 'drawable/ic_favorite_filled'
+        : 'drawable/ic_favorite_border';
+    final String shuffleIcon =
+        _shuffleEnabled ? 'drawable/ic_shuffle_on' : 'drawable/ic_shuffle';
+    final String repeatIcon = switch (_repeatMode) {
+      AudioRepeatMode.one => 'drawable/ic_repeat_one',
+      AudioRepeatMode.all => 'drawable/ic_repeat_on',
+      AudioRepeatMode.off => 'drawable/ic_repeat',
+    };
 
     return <MediaControl>[
       if (settings.notificationButtonEnabled(NotificationButton.previous))
@@ -813,16 +926,26 @@ class CustomAudioHandler extends BaseAudioHandler {
       playing ? MediaControl.pause : MediaControl.play,
       if (settings.notificationButtonEnabled(NotificationButton.next))
         MediaControl.skipToNext,
+      if (settings.notificationButtonEnabled(NotificationButton.favorite))
+        MediaControl.custom(
+          androidIcon: favoriteIcon,
+          label: _isCurrentFavorite ? 'В избранном' : 'В избранное',
+          name: 'favorite',
+        ),
       if (settings.notificationButtonEnabled(NotificationButton.shuffle))
         MediaControl.custom(
-          androidIcon: 'drawable/ic_shuffle',
-          label: 'Shuffle',
+          androidIcon: shuffleIcon,
+          label: _shuffleEnabled ? 'Рандом вкл' : 'Рандом',
           name: 'shuffle',
         ),
       if (settings.notificationButtonEnabled(NotificationButton.repeat))
         MediaControl.custom(
           androidIcon: repeatIcon,
-          label: 'Repeat',
+          label: switch (_repeatMode) {
+            AudioRepeatMode.one => 'Повтор трека',
+            AudioRepeatMode.all => 'Повтор очереди',
+            AudioRepeatMode.off => 'Повтор',
+          },
           name: 'repeat',
         ),
     ];
@@ -846,37 +969,96 @@ class CustomAudioHandler extends BaseAudioHandler {
     return indices;
   }
 
+  void _syncCurrentFavorite() {
+    final Song? song = currentSong;
+    final int token = ++_favoriteToken;
+    if (song == null) {
+      _isCurrentFavorite = false;
+      return;
+    }
+    unawaited(
+      DbHelper.instance.isFavorite(song).then((bool fav) {
+        if (_disposed || token != _favoriteToken) return;
+        if (_isCurrentFavorite == fav) return;
+        _isCurrentFavorite = fav;
+        _broadcastState();
+      }).catchError((_) {}),
+    );
+  }
+
+  Future<void> _toggleCurrentFavorite() async {
+    final Song? song = currentSong;
+    if (song == null) return;
+    try {
+      final bool next = await DbHelper.instance.toggleFavorite(song);
+      if (_disposed || currentSong?.id != song.id) return;
+      _isCurrentFavorite = next;
+      _broadcastState();
+    } catch (error) {
+      debugPrint('[AUDIO] favorite toggle from notification failed: $error');
+    }
+  }
+
   // --- media session --------------------------------------------------------
 
-  MediaItem _toMediaItem(Song song) {
+  static String? _cleanTag(String value) {
+    final String trimmed = value.trim();
+    if (trimmed.isEmpty || trimmed.toLowerCase() == '<unknown>') return null;
+    return trimmed;
+  }
+
+  AppThemeVariant _activeThemeVariant() {
+    final int idx = AppSettings.instance.themeIndex;
+    return AppThemeVariant.values[idx % AppThemeVariant.values.length];
+  }
+
+  MediaItem _toMediaItem(Song song, {Uri? artUri}) {
     return MediaItem(
       id: song.id.toString(),
       title: song.title,
-      artist: song.artist,
-      album: song.album,
+      artist: _cleanTag(song.artist) ?? 'GL1TCH PLAYER',
+      album: _cleanTag(song.album),
       duration: song.duration,
+      artUri: artUri,
     );
   }
 
   void _broadcastMediaItem() {
     final Song? song = currentSong;
     if (song == null) return;
-    final MediaItem item = _toMediaItem(song);
+    final AppThemeVariant variant = _activeThemeVariant();
+    final ThemeIntensity intensity = AppSettings.instance.themeIntensity;
+    final Uri? cachedArt = NotificationArtService.cachedArtUriSync(
+      song,
+      variant: variant,
+      intensity: intensity,
+    );
+    final MediaItem item = _toMediaItem(song, artUri: cachedArt);
     mediaItem.add(item);
-    unawaited(_loadArtwork(item, song));
+    final int token = ++_artToken;
+    unawaited(_loadArtwork(item, song, variant, intensity, token));
   }
 
-  /// audio_service renders the notification from `artUri`, which has to be a
-  /// real file the system process can read — hence the temporary copy.
-  Future<void> _loadArtwork(MediaItem item, Song song) async {
+  /// Resolves embedded cover art or a themed Cyberdeck fallback cover PNG so
+  /// Android 13–16 / HyperOS SystemUI always renders a rich gradient card.
+  Future<void> _loadArtwork(
+    MediaItem item,
+    Song song,
+    AppThemeVariant variant,
+    ThemeIntensity intensity,
+    int token,
+  ) async {
     try {
-      final dynamic bytes = await ArtworkService.artworkFor(song.id);
-      if (bytes == null) return;
-
-      final Directory directory = await getTemporaryDirectory();
-      final File file = File(p.join(directory.path, 'art_${song.id}.jpg'));
-      await file.writeAsBytes(bytes as List<int>, flush: true);
-      mediaItem.add(item.copyWith(artUri: Uri.file(file.path)));
+      final Uri? resolved = await NotificationArtService.resolveArtUri(
+        song,
+        variant: variant,
+        intensity: intensity,
+      );
+      if (_disposed || token != _artToken || resolved == null) return;
+      if (item.artUri == resolved) return;
+      final MediaItem latest = mediaItem.value ?? item;
+      if (latest.id != item.id) return;
+      mediaItem.add(latest.copyWith(artUri: resolved));
     } catch (_) {
       // Artwork is cosmetic: never break playback because of it.
     }

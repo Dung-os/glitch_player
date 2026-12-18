@@ -95,6 +95,7 @@ class _PlayerScreenState extends State<PlayerScreen> {
     if (song == null) return;
     try {
       final bool next = await DbHelper.instance.toggleFavorite(song);
+      widget.player.notifyFavoriteChanged(song, next);
       if (!mounted || widget.player.currentSong?.id != song.id) return;
       setState(() => _isFavorite = next);
     } catch (_) {

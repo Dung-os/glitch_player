@@ -2,8 +2,9 @@ import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 /// Transport buttons the Android media notification may show. Play/pause is
-/// always present; these four are optional.
-enum NotificationButton { previous, next, shuffle, repeat }
+/// always present; these five are optional (Android 13–16 displays up to 2
+/// custom slots alongside prev / play-pause / next).
+enum NotificationButton { previous, next, favorite, shuffle, repeat }
 
 /// Audio equalizer presets applied to libmpv via its `af` filter property.
 enum EqualizerPreset { flat, bass, vocal }
@@ -38,8 +39,8 @@ class AppSettings extends ChangeNotifier {
       <NotificationButton>{
     NotificationButton.previous,
     NotificationButton.next,
+    NotificationButton.favorite,
     NotificationButton.shuffle,
-    NotificationButton.repeat,
   };
 
   static const String _kThemeIndex = 'settings.theme_index';
@@ -54,7 +55,7 @@ class AppSettings extends ChangeNotifier {
   static const String _kDownloadDirectory = 'settings.download_directory';
   static const String _kLibraryDirectory = 'settings.library_directory';
   static const String _kNotificationButtons = 'settings.notification_buttons';
-  static const String _kOverlayAutoShow = 'settings.overlay_auto_show';
+  static const String _kOverlayAutoShow = 'settings.overlay_auto_show_v2';
 
   SharedPreferences? _prefs;
   Future<void>? _loading;
@@ -72,7 +73,7 @@ class AppSettings extends ChangeNotifier {
   String? _libraryDirectory;
   Set<NotificationButton> _notificationButtons =
       Set<NotificationButton>.of(defaultNotificationButtons);
-  bool _overlayAutoShow = true;
+  bool _overlayAutoShow = false;
 
   bool get isLoaded => _prefs != null;
 
@@ -281,7 +282,7 @@ class AppSettings extends ChangeNotifier {
     _downloadDirectory = null;
     _libraryDirectory = null;
     _notificationButtons = Set<NotificationButton>.of(defaultNotificationButtons);
-    _overlayAutoShow = true;
+    _overlayAutoShow = false;
     notifyListeners();
 
     final SharedPreferences? prefs = _prefs;

@@ -10,6 +10,20 @@
 
 ---
 
+## 0. Итерация 2026-12-16 — новая иконка, шторка без перезапусков и фикс двойного островка
+
+- **Новая иконка приложения (`assets/icon/app_icon.png` + `flutter_launcher_icons`)**: заменили старую пиксельную ноту на минималистичный кибердек-знак (4 вертикальных слайса Play с хроматическим цианово-малиновым срезом на матовом `#090A0F` фоне); обновили монохромную статус-иконку `ic_stat_glitch.xml` под тот же символ.
+- **Убран конфликт двух островков на HyperOS**: `AppSettings.overlayAutoShow` (ключ `settings.overlay_auto_show_v2`) выключен по умолчанию, так как HyperOS OS3.0 / Android 16 рисует системный HyperIsland от `MediaSession`; при выключении оверлея `OverlayController` сразу скрывает активное окно.
+- **Стабильная и персонализированная шторка (`lib/main.dart`, `lib/services/custom_audio_handler.dart`, `lib/services/notification_art_service.dart`, `android/app/src/main/res/raw/keep.xml`)**:
+  - `androidNotificationOngoing: false`, `androidStopForegroundOnPause: false`, `notificationColor: Color(0xFF00F0FF)`, `artDownscaleWidth/Height: 512` — шторка больше не пропадает на паузе и при нажатиях кнопок.
+  - `toggleShuffleMode()` переведён на нативный `libmpv` `_player.setShuffle(...)` — перемешивание больше не перезапускает трек и не мигает шторкой.
+  - `playAt()` использует `_player.jump(index)` внутри загруженного плейлиста и флаг `_isSwitchingTrack`, не проваливая `PlaybackState` в `idle`.
+  - Добавлена кнопка избранного ♥ в шторку (`ic_favorite_border` / `ic_favorite_filled`) и отдельные активные иконки `ic_shuffle_on` / `ic_repeat_on` (все защищены в `keep.xml`).
+  - Добавлен `NotificationArtService`: 512×512 встроенные обложки + генерация тематической Cyberdeck-обложки под текущую тему для треков без обложки, чтобы SystemUI всегда строил насыщенный градиент в шторке.
+- **Проверки**: `dart analyze` (0 ошибок на изменённых файлах), `flutter test` (**19/19**), `flutter build apk --debug` (JDK 21), установка и запуск на Poco F6 Pro (`-s 2fd6cea5`).
+
+---
+
 ## 1. Текущее состояние проекта
 
 ### Ядро
@@ -101,7 +115,29 @@
 
 ---
 
-## 2. Последние изменения — итерация 2026-12-11 (Stage 3: Dynamic Island, Audio Focus / шторка, режимы тем, редизайн Player & Playlists)
+## 2. Последние изменения — итерация 2026-12-16 (Stage 4: живая отладка на Poco F6 Pro — починка шторки в release и перенос длинных строк караоке)
+
+Подключён реальный Poco F6 Pro (`2fd6cea5`, Android 16 / HyperOS OS3.0). По живому `logcat` найдена и устранена точная причина отсутствия шторки в release-сборках, исправлен перенос длинных строк текста песен.
+
+### Новые файлы
+| Файл | Что это |
+|---|---|
+| `android/app/src/main/res/raw/keep.xml` | Правила `tools:keep` для Android R8 Resource Shrinker, защищающие динамически загружаемые `audio_service` иконки (`ic_stat_glitch`, `ic_shuffle`, `ic_repeat`, `ic_repeat_one`, `audio_service_*`, `ic_launcher`) от удаления в release APK |
+| `test/karaoke_lyrics_test.dart` | Widget-тест многострочного переноса длинных строк и seek-тапа в `KaraokeLyrics` |
+
+### Изменённые файлы
+| Файл | Ключевые изменения |
+|---|---|
+| `lib/widgets/karaoke_lyrics.dart` | Убраны `maxLines: 1` и `ellipsis: '…'`; добавлен перенос длинных строк по центру, расчёт реальных высот/центров строк без наложения и многострочная посимвольная караоке-подсветка через `TextPainter.computeLineMetrics()` + точный хит-тест тапа |
+
+### Проверки (включая живое устройство Poco F6 Pro)
+- `dart analyze lib/widgets/karaoke_lyrics.dart test/karaoke_lyrics_test.dart`: **No issues found**.
+- `flutter test`: **19/19 тестов проходят**.
+- `flutter build apk --debug` (JDK 21) + `adb -s 2fd6cea5 install -r -g`: установлено и проверено вживую на Poco F6 Pro (`dumpsys media_session`: `active=true`, `state=PLAYING(3)`, `controllers: 10`; `dumpsys notification`: активный `NotificationRecord id=1124` на канале `com.example.glitch_player.audio.v2`, 0 исключений в `logcat`).
+
+---
+
+## 2a. Итерация 2026-12-11 (Stage 3: Dynamic Island, Audio Focus / шторка, режимы тем, редизайн Player & Playlists)
 
 Переработка островка в верхний Dynamic Island, починка системной шторки на Android 14/HyperOS через `audio_session`, добавление двух режимов тем (Мягкие / Контрастные) и редизайн экранов трека и плейлистов по итогам тестирования на Poco F6 Pro.
 
@@ -334,6 +370,7 @@ pwsh ./build_release.ps1 -Target linux
 ---
 
 ## 6. Журнал итераций
+- **2026-12-16 (Stage 4)** — живая отладка на Poco F6 Pro (`2fd6cea5`, HyperOS OS3.0 / Android 16): найдена причина падения шторки в release-сборке (`IllegalArgumentException` из-за вырезания R8 иконок `ic_shuffle`/`ic_repeat`/`ic_stat_glitch`, добавлен `res/raw/keep.xml`), переписан `KaraokeLyrics` на многострочный перенос без обрезания + `karaoke_lyrics_test.dart`. `flutter test` — 19/19, debug APK (JDK 21) установлен и проверен на устройстве (`active=true`, `NotificationRecord id=1124` в шторке).
 - **2026-12-11 (Stage 3)** — подключён `audio_session 0.2.4` (Audio Focus + `becomingNoisy`/прерывания) и обновлён канал шторки (`audio.v2`, `androidNotificationOngoing: true`) + `onTaskRemoved()` и диагностика в Настройках; пересобран верхний Dynamic Island (`184×38` капсула ↔ `344×158` карточка с живой синхронизацией темы и авто-скрытием); добавлены 2 режима тем (**Мягкие / Контрастные** с неоновыми бликами); переработаны `PlayerScreen` (без кнопки островка, компоновка в стиле Яндекс.Музыки) и `PlaylistsScreen` (быстрые коллекции + разделённые действия + Play на карточке). `dart analyze` — 0 ошибок, `flutter test` — 18/18, `flutter build apk --debug` — успешно.
 - **2026-12-08 (Stage 2)** — исправлены критические баги Poco F6 Pro / HyperOS (оверлей 320×84 dp + `FLAG_NOT_TOUCH_MODAL` + защита `_permissionRequestInFlight` + `overlayAutoShow = false`; шторка Android 14: runtime `Permission.notification`, монохромная `ic_stat_glitch.xml`, `mediaItem` + `playbackState(playing: true)` + `systemActions`), смягчены все 4 неоновые темы и фон, переработан `SettingsScreen` по вкладкам (Crossfade 0–5 с, Gapless, EQ `Flat/Bass/Vocal`, прозрачность, шрифт, размер обложки, инкрементальный скан, очистка кэша), добавлен экран очереди `QueueScreen` (drag-and-drop) и круговая диаграмма топ-артистов (`fl_chart`) в `AnalyticsScreen`. `dart analyze` — 0 ошибок, `flutter test` — 13/13, `flutter build apk --debug` — успешно.
 - **2026-12-08 (Infra)** — настройка проектной инфраструктуры агента: инициализированы `CodeGraph` (`--local-only`, 77 файлов / 1 228 узлов / 3 324 ребра), `ag-cache` (хуки в `.agents/hooks.json`) и `TokenZero` (zero-file stealth mode); в `.agents/agents/` развёрнуты 6 проектных субагентов (4 из `agents-united` + 2 доменных под `glitch_player`), обновлён `docs/PROGRESS.md`. Код приложения не изменялся.

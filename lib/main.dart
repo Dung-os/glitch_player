@@ -61,19 +61,23 @@ Future<CustomAudioHandler> _initializeAudioHandler() async {
       final CustomAudioHandler handler = await AudioService.init(
         builder: () => CustomAudioHandler(),
         config: const AudioServiceConfig(
-          // Fresh v2 channel ID ensures HyperOS / Android 14 recreates the
+          // Fresh v2 channel ID ensures HyperOS / Android 14–16 recreates the
           // notification channel cleanly after POST_NOTIFICATIONS is granted.
           androidNotificationChannelId: 'com.example.glitch_player.audio.v2',
           androidNotificationChannelName: 'Glitch Player Audio',
           androidNotificationChannelDescription:
               'Playback controls for GL1TCH PLAYER',
           // Monochrome 24dp vector small notification icon required by Android
-          // 14 / HyperOS (adaptive launcher icons are rejected or blanked).
+          // 14–16 / HyperOS (adaptive launcher icons are rejected or blanked).
           androidNotificationIcon: 'drawable/ic_stat_glitch',
-          androidNotificationOngoing: true,
-          // Mandatory pair with `androidNotificationOngoing: true`; Android
-          // 13/14 Media Resumption keeps the media card in shade while paused.
-          androidStopForegroundOnPause: true,
+          // Keep the foreground media session alive on pause so the notification
+          // shade and HyperOS Dynamic Island never vanish when pausing or
+          // tapping shuffle/repeat/favorite — matching Spotify & Yandex Music.
+          androidNotificationOngoing: false,
+          androidStopForegroundOnPause: false,
+          notificationColor: Color(0xFF00F0FF),
+          artDownscaleWidth: 512,
+          artDownscaleHeight: 512,
           androidShowNotificationBadge: true,
           androidNotificationClickStartsActivity: true,
           androidResumeOnClick: true,

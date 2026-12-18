@@ -748,6 +748,12 @@ class OverlayController {
   }
 
   void _handleSettingsChanged() {
+    if (!AppSettings.instance.overlayAutoShow) {
+      if (OverlayService.isVisible) {
+        unawaited(hide());
+      }
+      return;
+    }
     if (!OverlayService.isVisible) return;
     _lastPush = DateTime.now();
     unawaited(_push());

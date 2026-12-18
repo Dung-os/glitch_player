@@ -12,6 +12,7 @@ import '../services/audio_player_handler.dart';
 import '../services/db_helper.dart';
 import '../services/download_service.dart';
 import '../services/library_cache_service.dart';
+import '../services/notification_art_service.dart';
 import '../services/overlay_service.dart';
 import '../theme/app_theme.dart';
 import '../theme/theme_controller.dart';
@@ -199,6 +200,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
     await _run(() async {
       await LibraryCacheService.clearAll();
       ArtworkService.clearCache();
+      NotificationArtService.clearCache();
       widget.onCacheCleared?.call();
       _toast('КЭШ СКАНИРОВАНИЯ И ОБЛОЖЕК ОЧИЩЕН');
     });
@@ -1012,7 +1014,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
         <(NotificationButton, String, String)>[
       (NotificationButton.previous, 'ПРЕДЫДУЩИЙ ТРЕК', 'Кнопка «назад» в шторке'),
       (NotificationButton.next, 'СЛЕДУЮЩИЙ ТРЕК', 'Кнопка «вперёд» в шторке'),
-      (NotificationButton.shuffle, 'ПЕРЕМЕШИВАНИЕ', 'Кнопка shuffle в шторке'),
+      (NotificationButton.favorite, 'ИЗБРАННОЕ ♥', 'Кнопка лайка в шторке (как в ЯМ / Spotify)'),
+      (NotificationButton.shuffle, 'ПЕРЕМЕШИВАНИЕ', 'Кнопка shuffle в шторке (без перезапуска трека)'),
       (NotificationButton.repeat, 'ПОВТОР', 'Кнопка repeat в шторке'),
     ];
 
@@ -1189,9 +1192,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
         ),
         _switchRow(
           colors: colors,
-          label: 'ПОКАЗЫВАТЬ ПРИ СВОРАЧИВАНИИ',
+          label: 'КАСТОМНЫЙ ОСТРОВОК ПРИ СВОРАЧИВАНИИ',
           subtitle:
-              'АВТОМАТИЧЕСКИЙ ПОКАЗ В ФОНЕ И СКРЫТИЕ ПРИ ВОЗВРАТЕ ИЛИ ЗАКРЫТИИ ПРИЛОЖЕНИЯ',
+              'ВЫКЛЮЧЕН ПО УМОЛЧАНИЮ: НА HYPEROS / ANDROID 16 УЖЕ РАБОТАЕТ СИСТЕМНЫЙ ОСТРОВОК ОТ ШТОРКИ (ЧТОБЫ НЕ БЫЛО ДВУХ ОСТРОВКОВ)',
           value: _settings.overlayAutoShow,
           onChanged: (bool value) =>
               unawaited(_settings.setOverlayAutoShow(value)),

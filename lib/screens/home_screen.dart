@@ -234,7 +234,8 @@ class _HomeScreenState extends State<HomeScreen> {
 
   Future<void> _toggleFavorite(Song song) async {
     try {
-      await DbHelper.instance.toggleFavorite(song);
+      final bool isFav = await DbHelper.instance.toggleFavorite(song);
+      widget.player.notifyFavoriteChanged(song, isFav);
       await _refreshFavorites();
     } catch (error) {
       debugPrint('[HOME] favorite toggle failed: $error');

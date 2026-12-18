@@ -96,6 +96,9 @@ class AudioPlayerHandler extends ChangeNotifier {
 
   void refreshMediaSession() => _handler.refreshMediaSession();
 
+  void notifyFavoriteChanged(Song song, bool isFavorite) =>
+      _handler.notifyFavoriteChanged(song, isFavorite);
+
   // --- Play analytics ---
 
   void _handlePlaybackState(PlaybackState state) {
